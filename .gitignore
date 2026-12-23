@@ -3,12 +3,10 @@
 **/*.rs.bk
 *.pdb
 
-# Keep Cargo.lock for binary workspaces; uncomment if library-only
-# Cargo.lock
-
-# Local secrets & test outputs
+# Local secrets, agent session logs & test outputs
 .env
 .env.*
+.jas/
 tmp_safe/
 *.local.toml
 

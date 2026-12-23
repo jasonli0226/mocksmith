@@ -1,91 +1,89 @@
 # AI Agent Integration Guide
 
-`mocksmith` is built to be a first-class tool for AI coding agents, data engineering agents, and automated test pipelines.
+`mocksmith` is built to be a reliable, token-efficient tool for AI coding agents, data engineering agents, and automated test pipelines.
 
 ---
 
-## Why Agents Struggle Without a Tool Like This
+## Why Agents Benefit From `mocksmith`
 
-1. **Token waste & schema drift:** Asking an LLM to generate 100 mock JSON records or SQL seed rows burns thousands of output tokens, slows down turns, and regularly produces duplicate IDs, broken foreign keys, or invalid formats.
-2. **Privacy wall on real data:** Users want agents to debug a real CSV/JSON/Parquet failure or write a Polars/SQL query, but cannot paste raw customer PII into the prompt context.
-3. **Blind spots on edge cases:** Agents tend to write happy-path fixtures (`"Alice"`, `42`) and miss boundary conditions like `i64::MAX`, empty strings, nullables, or invalid-looking valid UTF-8.
+1. **Token-efficient fixture generation:** Generating 100 mock JSON records or CSV rows directly in an LLM response wastes thousands of tokens, slows down turns, and regularly violates schema constraints. One `mocksmith generate` call produces valid, seeded data in milliseconds.
+2. **Privacy-hygienic inspection:** `mocksmith inspect --json` lets an agent understand a large dataset's schema, null rates, and PII classifications in ~200 tokens **without ever putting raw dataset values into the context window**.
+3. **Systematic edge-case tests:** Agents tend to invent happy-path fixtures (`"Alice"`, `42`). `--profile edge-cases` deterministically exercises numeric bounds, empty strings, Unicode, CSV/JSON quoting characters, nulls, and leap/DST timestamps directly from the schema.
 
 ---
 
 ## Core Agent Workflows
 
-### Workflow 1: Safe Production Data Debugging (Zero PII in Context)
-Before an agent ever reads a production export, run `inspect` + `anonymize` locally (either by the user, a pre-tool hook, or an automated wrapper):
-
+### Workflow 1: Fast Fixture & Boundary Test Generation
 ```bash
-# 1. Agent inspects structure & stats only (zero raw values exposed)
-mocksmith inspect prod/users.csv prod/orders.jsonl --json
-
-# 2. Create a local, join-preserving anonymized mirror
-export MOCKSMITH_SALT="local-session-secret"
-mocksmith anonymize --auto --salt-env MOCKSMITH_SALT \
-  --out-dir ./tmp_safe \
-  prod/users.csv prod/orders.jsonl \
-  --report json
-```
-
-Now the agent reads `./tmp_safe/users.csv` and `./tmp_safe/orders.jsonl`:
-* All joins (`orders.user_id == users.id`) still match.
-* Null rates, numeric ranges, and malformed edge rows remain intact.
-* Zero real customer emails, names, phones, or IDs ever enter the LLM context.
-
----
-
-### Workflow 2: Fast Fixture & Test Generation
-When an agent implements an API endpoint or data transformation:
-
-```bash
-# Happy-path deterministic dataset
+# Deterministic realistic fixtures + built-in validation + JSON report on stderr
 mocksmith generate \
-  --schema api/openapi.yaml \
-  --component CreateInvoiceRequest \
+  --schema schemas/invoice.schema.json \
   --rows 50 \
   --seed 2026 \
   --validate \
-  --output tests/fixtures/invoices.json \
+  --output tests/fixtures/invoices.jsonl \
   --report json
 
-# Boundary / fuzz fixtures derived from the exact same schema
+# Systematic boundary fixtures derived from the exact same schema
 mocksmith generate \
-  --schema api/openapi.yaml \
-  --component CreateInvoiceRequest \
+  --schema schemas/invoice.schema.json \
   --profile edge-cases \
   --seed 2026 \
-  --output tests/fixtures/invoices_edge_cases.json
+  --output tests/fixtures/invoices_edge_cases.json \
+  --report json
 ```
 
-The agent inspects only the compact `--report json` output (~100 tokens) and points tests directly at the generated files.
+The agent reads only the compact `--report json` output (pinned `report_version: "1"`) and points tests at the generated files.
 
 ---
 
-### Workflow 3: Pre-Commit / CI PII Guardrail
-Agents (and humans) occasionally commit sample data containing real secrets or customer PII into `tests/fixtures/`. Add a fast check in CI or a pre-commit hook:
+### Workflow 2: Pre-Commit / CI PII Guardrail
+Prevent agents or developers from accidentally committing real customer PII inside `tests/fixtures/`:
 
 ```bash
 mocksmith inspect tests/fixtures/*.json tests/fixtures/*.csv --fail-on-pii --json
 ```
 
-Exits with code `4` and pinpoints the exact file and column if PII is detected.
+Exits with code `4` and reports the exact file and column name (without echoing raw values) if PII patterns are detected.
 
 ---
 
-## Agent-Ergonomic Design Rules
+### Workflow 3: Local Dataset Sanitization Before Agent Debugging *(Phase 2)*
+```bash
+# 1. Inspect structure & detected PII (zero raw values exposed)
+mocksmith inspect prod_users.csv prod_orders.jsonl --emit-policy policy.toml --json
 
-Every `mocksmith` subcommand follows these rules so agents can use it reliably without brittle parsing:
+# 2. Human reviews policy.toml (fail-closed default: unmatched columns error)
 
-1. **Never print raw PII during `inspect`:** `inspect` reports types, counts, null ratios, and PII classifications—never raw example values of sensitive columns.
-2. **Structured `--json` / `--report json` everywhere:** Compact, versioned JSON schemas so agents don't need regex to parse terminal tables.
-3. **Explicit `--dry-run`:** Lets an agent preview what columns will be touched before writing output files.
-4. **Deterministic seeds:** If a test fails on fixture row #17, re-running with the same `--seed` reproduces the exact same data every time.
-5. **No interactive prompts:** All flags are explicit; missing required inputs fail immediately with actionable error messages and exit code `2`.
+# 3. Run anonymization with a high-entropy salt (>= 32 random bytes) from a secret file
+mocksmith anonymize \
+  --policy policy.toml \
+  --salt-file /run/secrets/mocksmith_salt \
+  --alias users=prod_users.csv \
+  --alias orders=prod_orders.jsonl \
+  --out-dir ./tmp_safe \
+  --report json
+```
+
+> **Important Privacy Caveat:**
+> * `--auto` mode is a **best-effort heuristic** for quick local prototyping—it is **not** a privacy guarantee. Free-text columns, custom identifiers, and combinations of quasi-identifiers (such as ZIP code + birth year) can still leak sensitive information or allow re-identification.
+> * For real production datasets, always inspect with `--emit-policy`, review `policy.toml` (which fails closed on unclassified columns), and supply a high-entropy salt via `--salt-file` (never hardcode weak strings like `export MOCKSMITH_SALT="local-secret"` in shell history).
+> * See the full [Privacy & Threat Model](architecture.md#5-privacy--threat-model) before using `mocksmith` on regulated data.
+
+---
+
+## Agent-Ergonomic Contract
+
+1. **No raw values in `inspect` or error messages:** Neither `inspect --json` nor exit-code-3/5 error messages echo raw field values from input files.
+2. **Clear stream separation:** Data on `stdout`, diagnostics (`--report json`) on `stderr`.
+3. **Versioned, stable JSON outputs:** Both `inspect --json` and `--report json` carry `"report_version": "1"` with additive-only guarantees within v1.
+4. **Explicit exit codes:** `0` ok, `1` I/O error, `2` CLI/config error, `3` schema/parse error, `4` PII found, `5` data validation failed.
+5. **Runaway guards:** `--max-rows` (default `1_000_000`) and `--max-bytes` prevent accidental multi-gigabyte dumps into agent stdout buffers.
+6. **Zero interactive prompts:** All flags are explicit; resolved defaults are surfaced in `--report json`.
 
 ---
 
 ## Future Integration Targets
-* **Agent Skill (`SKILL.md`):** Ship a concise skill file teaching coding agents when and how to invoke `mocksmith`.
-* **Optional MCP Server (`mocksmith-mcp`):** Expose `inspect_dataset`, `generate_fixtures`, and `anonymize_dataset` as native MCP tools with strict path allowlists.
+* **Agent Skill (`SKILL.md`):** Concise skill teaching coding agents when and how to invoke `mocksmith`.
+* **Optional MCP Server (`mocksmith-mcp`):** Expose `inspect_dataset`, `generate_fixtures`, and `validate_dataset` as native MCP tools with strict path allowlists.

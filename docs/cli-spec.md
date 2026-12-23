@@ -1,68 +1,124 @@
 # CLI Specification
 
-The `mocksmith` CLI is designed to feel like a modern Unix tool (`jq`, `rg`, `duckdb`): composable over `stdin`/`stdout`, fast, deterministic, and machine-readable for both scripts and AI agents.
+The `mocksmith` CLI is designed for composability over `stdin`/`stdout`, strict determinism, and stable machine-readable output for scripts and AI agents.
 
 ---
 
 ## Global Conventions
 
-* **Data on `stdout`, metadata on `stderr`:** When `--output` is omitted, generated or anonymized records stream to `stdout`. Diagnostic logs and `--report json` summaries go to `stderr` (or a path specified via `--report-file`).
-* **Deterministic execution:** Pass `--seed <u64>` for reproducible mock data, or `--salt-env <ENV_VAR>` for reproducible anonymization.
+* **Stream separation:**
+  * Primary command output (generated/anonymized records, or `inspect`/`validate` JSON output) goes to `stdout` (or `--output`).
+  * Diagnostic summaries (`--report text|json`) and warnings always go to `stderr` (or `--report-file <PATH>`).
+* **Single `stdin` rule:** At most one argument may be `-` (`stdin`). Passing `-` for two inputs (e.g., `validate --schema - -`) fails immediately with exit code `2`.
+* **Error-message hygiene:** Error messages report row/line numbers, column names, JSON Pointers, and violated constraints—**never** raw cell/field values from input datasets.
 * **Stable exit codes:**
   * `0`: Success
   * `1`: Runtime / I/O error
-  * `2`: Invalid CLI arguments or policy configuration
-  * `3`: Schema parse or validation error
-  * `4`: PII detected in `--fail-on-pii` check mode
+  * `2`: Invalid CLI arguments, double-stdin, or invalid policy configuration
+  * `3`: Schema parse error or unsupported schema keyword
+  * `4`: PII detected in `inspect --fail-on-pii`
+  * `5`: Data validation failure (`validate` or `generate --validate`)
+
+---
+
+## Versioned JSON Report Schema (`--report json`)
+
+All subcommands supporting `--report json` emit a single JSON object to `stderr` (or `--report-file`) conforming to `report_version: "1"`.
+
+**Compatibility guarantee:** Within major version `"1"`, existing fields will never be removed or change type; new fields may only be added as optional keys.
+
+```json
+{
+  "report_version": "1",
+  "command": "generate",
+  "status": "ok",
+  "resolved_options": {
+    "seed": 42,
+    "seed_was_default": true,
+    "profile": "realistic",
+    "rows_requested": 500,
+    "format": "jsonl"
+  },
+  "metrics": {
+    "rows_emitted": 500,
+    "bytes_written": 64210,
+    "duration_ms": 4
+  },
+  "validation": {
+    "enabled": true,
+    "violations": 0
+  },
+  "warnings": []
+}
+```
 
 ---
 
 ## Commands
 
 ### 1. `mocksmith generate`
-Generate synthetic records from a schema or sample file.
+Generate deterministic synthetic records from a schema or sample file.
 
 ```bash
 mocksmith generate \
-  --schema <PATH> \
-  [--schema-type auto|json-schema|openapi|sql|csv|jsonl|parquet] \
-  [--component <NAME>] \
+  --schema <PATH|-> \
+  [--schema-type auto|json-schema|csv|json|jsonl] \
   [--rows <N>] \
+  [--max-rows <N>] \
+  [--max-bytes <N>] \
   [--seed <U64>] \
   [--profile realistic|edge-cases|minimal] \
-  [--format json|jsonl|csv|sql|parquet] \
+  [--format json|jsonl|csv] \
   [--output <PATH>] \
   [--validate] \
-  [--report none|text|json]
+  [--report none|text|json] \
+  [--report-file <PATH>]
 ```
+
+#### Behavioral Rules
+* **Defaults:** `--seed` defaults to `42` (recorded with `seed_was_default: true` in `--report json` and noted on `stderr` in `--report text` mode). `--rows` defaults to `10` for `realistic`/`minimal`.
+* **`--profile edge-cases` row semantics:** Each schema produces a deterministic finite boundary suite of size $K$ (the maximum number of edge-case variants across fields, minimum `1`).
+  * When `--rows` is **omitted** with `--profile edge-cases`, `mocksmith` emits all $K$ boundary records.
+  * When `--rows <N>` is **explicitly passed**, `mocksmith` emits exactly $N$ records (truncating if $N < K$, or deterministically cycling with varied combinations if $N > K$).
+* **Safety guards:** `--max-rows` defaults to `1_000_000` (set `--max-rows 0` to disable) and `--max-bytes` is optional so runaway agent commands fail fast with exit code `2` instead of filling disk or stdout.
+* **CSV output contract:**
+  * Headers follow the deterministic schema field order.
+  * Nested `Object` and `Array` values serialize as compact JSON strings within CSV cells.
+  * Under `--profile minimal --format csv`, the header contains only `required` fields (if no fields are required, all top-level schema fields are included) so every CSV row has an identical column set.
 
 **Examples:**
 ```bash
-# Pipe JSON Schema via stdin and emit 50 JSONL records
-cat user.schema.json | mocksmith generate --schema - --rows 50 --seed 1 --format jsonl
+# Pipe JSON Schema via stdin and emit 50 validated JSONL records
+cat user.schema.json | mocksmith generate --schema - --rows 50 --seed 1 --format jsonl --validate --report json
 
-# Generate edge-case payloads for every model in a SQL DDL file
-mocksmith generate --schema db/schema.sql --profile edge-cases --format json --output fixtures/
+# Emit the full deterministic edge-case suite for a schema
+mocksmith generate --schema user.schema.json --profile edge-cases --format json
 ```
 
 ---
 
 ### 2. `mocksmith inspect`
-Scan one or more datasets to infer schema, value distributions, and likely PII columns **without printing raw sensitive values**.
+Scan one or more datasets to infer schema, aggregate stats, and likely PII columns **without printing raw field values**.
 
 ```bash
 mocksmith inspect <INPUT...> \
-  [--format auto|csv|json|jsonl|parquet] \
+  [--format auto|csv|json|jsonl] \
   [--sample-rows <N>] \
+  [--show-top-values] \
   [--emit-policy <PATH>] \
   [--fail-on-pii] \
-  [--json]
+  [--json] \
+  [--report none|text|json]
 ```
+
+* **Privacy rule:** Raw values (including low-cardinality enum values) are **never** printed by default—only counts and cardinality (`distinct_count`, `distinct_ratio`). `--show-top-values` explicitly opts into displaying top values **only for columns with `detected_pii == null`**.
+* **`--fail-on-pii`:** Exits with code `4` if any column triggers a PII detector above threshold.
+* **Primary output:** `--json` writes the versioned inspection payload (`report_version: "1"`) to `stdout`.
 
 **Example JSON Output (`--json`):**
 ```json
 {
-  "version": "1",
+  "report_version": "1",
   "files": [
     {
       "path": "customers.csv",
@@ -74,6 +130,7 @@ mocksmith inspect <INPUT...> \
           "inferred_type": "uuid",
           "nullable": false,
           "null_ratio": 0.0,
+          "distinct_count": 5000,
           "distinct_ratio": 1.0,
           "detected_pii": "identifier",
           "confidence": 0.95,
@@ -84,6 +141,8 @@ mocksmith inspect <INPUT...> \
           "inferred_type": "string",
           "nullable": true,
           "null_ratio": 0.004,
+          "distinct_count": 4980,
+          "distinct_ratio": 0.996,
           "detected_pii": "email",
           "confidence": 0.99,
           "recommended_action": "pseudonymize"
@@ -93,8 +152,10 @@ mocksmith inspect <INPUT...> \
           "inferred_type": "enum",
           "nullable": false,
           "null_ratio": 0.0,
-          "top_values_count": 3,
+          "distinct_count": 3,
+          "distinct_ratio": 0.0006,
           "detected_pii": null,
+          "confidence": 0.0,
           "recommended_action": "keep"
         }
       ]
@@ -103,83 +164,88 @@ mocksmith inspect <INPUT...> \
 }
 ```
 
-Use `--emit-policy policy.toml` to scaffold a ready-to-edit anonymization policy directly from the inspection result.
+---
+
+### 3. `mocksmith validate`
+Validate JSON, JSONL, or CSV records against a JSON Schema.
+
+```bash
+mocksmith validate \
+  --schema <PATH|-> \
+  <INPUT|-> \
+  [--format auto|json|jsonl|csv] \
+  [--max-errors <N>] \
+  [--json]
+```
+
+* Exits `0` if all records pass, `3` if the schema itself is invalid/unsupported, and `5` if one or more records violate the schema.
+* Violation objects report `{ "record_index", "pointer", "rule", "message" }`—never echoing raw field values.
 
 ---
 
-### 3. `mocksmith anonymize`
+### 4. `mocksmith anonymize` *(Phase 2)*
 Transform real datasets into safe, format-preserving synthetic mirrors.
 
 ```bash
 mocksmith anonymize <INPUT...> \
   [--policy <PATH>] \
   [--auto] \
-  [--salt-env <ENV_VAR>] \
+  [--alias <NAME=PATH>...] \
+  [--salt-env <ENV_VAR> | --salt-file <PATH>] \
+  [--allow-weak-salt] \
+  [--verify-unique] \
   [--output <PATH> | --out-dir <DIR>] \
   [--format auto|csv|json|jsonl|parquet] \
   [--dry-run] \
   [--report none|text|json]
 ```
 
-* `--policy <PATH>`: Explicit TOML rules per column/path (recommended for production pipelines).
-* `--auto`: Automatically pseudonymize columns detected as PII above confidence threshold (great for quick local sanitization).
-* `--salt-env <ENV_VAR>`: Read secret HMAC salt from an environment variable (never pass secrets as literal CLI flags that leak into shell history).
-* `--dry-run`: Run detection and print the transformation plan without writing files.
+#### Multi-File Disambiguation Rules
+* Policy column prefixes (e.g., `"users.email"`) resolve to each input's **filename stem** (e.g., `users.csv` → `users`), or an explicit `--alias users=prod_users.csv` override.
+* Duplicate stems without `--alias` fail with exit code `2`.
+* Passing `--output <PATH>` with more than one input file fails with exit code `2` (use `--out-dir <DIR>`).
+* When reading from `stdin` (`-`), the default alias is `stdin` (overridable via `--alias users=-`).
 
 ---
 
-### 4. `mocksmith validate`
-Validate a JSON/JSONL/CSV dataset against a JSON Schema or OpenAPI component (useful for verifying generated fixtures or anonymized outputs).
-
-```bash
-mocksmith validate --schema <PATH> <INPUT> [--json]
-```
-
----
-
-## Policy File Format (`policy.toml`)
+## Policy File Format (`policy.toml`, Phase 2)
 
 ```toml
 version = 1
 
 [defaults]
-on_unmatched_column = "keep"        # keep | redact | drop | error
+# Fail-closed default: every column must be explicitly classified in policy.toml
+# unless the user intentionally switches to "keep" or "redact".
+on_unmatched_column = "error"       # error | redact | drop | keep
 preserve_nulls = true
 
-# Shared namespace ensures identical values map identically across files
 [namespaces.user_identity]
 columns = ["users.id", "orders.user_id", "events.actor_id"]
+canonical_type = "uuid"             # uuid | integer | string
+case_fold = true
 strategy = "pseudonymize"
 semantic = "uuid"
+unique = true                       # Enforces collision check on PK/unique identifiers
 
 [columns."users.email"]
 strategy = "pseudonymize"
 semantic = "email"
 namespace = "emails"
+case_fold = true
 
 [columns."users.full_name"]
 strategy = "pseudonymize"
 semantic = "full_name"
 
 [columns."users.phone"]
-strategy = "mask"
-keep_last = 4                       # e.g. "***-***-1234"
+strategy = "pseudonymize"           # Prefer pseudonymize over keep_last=4 to reduce linkage risk
+semantic = "phone"
 
 [columns."orders.notes"]
-strategy = "scrub_text"             # Detect & replace inline PII inside free-text fields
+strategy = "scrub_text"
 detectors = ["email", "phone", "ssn", "credit_card", "ipv4"]
 
 [columns."users.birth_date"]
 strategy = "generalize"
-precision = "year"                  # 1992-07-14 -> 1992-01-01
+precision = "decade"                # decade | year (decade reduces re-identification risk)
 ```
-
-### Supported Strategies
-* `keep`: Pass through unchanged.
-* `pseudonymize`: Deterministic HMAC-seeded replacement preserving semantic type & cross-file joins.
-* `fake`: Non-deterministic or seeded random replacement (no cross-row linkage).
-* `mask`: Partial character masking (`keep_first` / `keep_last`).
-* `scrub_text`: Scan unstructured string values and replace embedded PII spans inline.
-* `generalize`: Bucket numbers or truncate dates/IPs (e.g., year-only dates, `/24` IPv4).
-* `redact`: Replace with a fixed placeholder (e.g., `"[REDACTED]"`).
-* `drop`: Omit the column/field from output.

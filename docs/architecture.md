@@ -7,10 +7,10 @@
 ## 1. Design Principles
 
 1. **Zero framework lock-in:** Core library functions operate on in-memory schemas, streams, and structured values—no daemon, database, or external runtime required.
-2. **One Unified Schema IR:** Every input format (JSON Schema, OpenAPI, SQL DDL, inferred CSV/JSONL/Parquet) compiles into the same Intermediate Representation (IR), so generation, validation, and anonymization share one engine.
-3. **Deterministic by default:** Every generator and pseudonymizer accepts an explicit seed or secret salt so outputs are reproducible across CI runs, local debugging, and multi-agent workflows.
-4. **Stateless referential integrity:** Cross-file foreign keys and entity IDs remain consistent without requiring an external lookup database or unbounded in-memory map.
-5. **Streaming-first:** Tabular and line-delimited datasets (CSV, JSONL, Parquet) process row-by-row or batch-by-batch in bounded memory.
+2. **Purely structural Schema IR:** Every input format (JSON Schema, OpenAPI, SQL DDL, inferred sample files) compiles into a purely structural Intermediate Representation (IR). Empirical statistics (like `null_ratio` or value quantiles) live in a separate `InferenceStats` / `GenerationHints` layer so schema identity stays clean.
+3. **Explicit RNG security separation:** Fast seeded fixture generation (`SeedSource::Seeded(u64)`) and keyed pseudonymization (`SeedSource::Keyed([u8; 32])`) are separate types and RNG regimes—never conflated.
+4. **Fail-loudly on unsupported features:** Unsupported JSON Schema keywords or ambiguous CLI inputs return typed errors with JSON Pointers rather than silently producing wrong output.
+5. **Privacy hygiene throughout:** Inspection reports and error messages never echo raw sensitive field values.
 
 ---
 
@@ -20,45 +20,43 @@
 ┌───────────────────────────┐
 │        Schema Inputs      │
 │  • JSON Schema (Draft 7+) │
-│  • OpenAPI 3.0 / 3.1      │
-│  • SQL DDL (CREATE TABLE) │
 │  • Sample Data Inference  │
+│  • OpenAPI / SQL (Ph. 3)  │
 └─────────────┬─────────────┘
               │ Parse / Infer
               ▼
-┌───────────────────────────┐
-│     Unified Schema IR     │
-│  • Tables / Models        │
-│  • Field Types & Bounds   │
-│  • Semantic & PII Tags    │
-│  • Foreign-Key Relations  │
-│  • Optional Distributions │
-└─────────────┬─────────────┘
-              │
-      ┌───────┴───────┐
-      ▼               ▼
-┌───────────┐   ┌─────────────────┐
-│ Generator │   │  Anonymizer /   │
-│  Engine   │   │  Pseudonymizer  │
-│ (Seeded)  │   │  (HMAC-Seeded)  │
-└─────┬─────┘   └────────┬────────┘
-      └───────┬──────────┘
-              ▼
-┌───────────────────────────┐
-│      Output Writers       │
-│  JSON · JSONL · CSV       │
-│  SQL INSERT · Parquet     │
-└───────────────────────────┘
+┌───────────────────────────┐     ┌────────────────────────────┐
+│  Structural Schema IR     │     │ InferenceStats / GenHints  │
+│  • Models & Field Types   │     │ (Optional, separate layer) │
+│  • Constraints & Formats  │     │ • Empirical null_ratio     │
+│  • Semantic & PII Tags    │     │ • Min/Max & Cardinality    │
+│  • Foreign-Key Relations  │     │ • Distinct ratio           │
+└─────────────┬─────────────┘     └─────────────┬──────────────┘
+              └───────────────┬─────────────────┘
+                              ▼
+              ┌───────────────────────────────┐
+              │       Execution Engines       │
+              │  • Generator (SeedSource)     │
+              │  • Validator (IR -> Violations)│
+              │  • Anonymizer (Phase 2)       │
+              └───────────────┬───────────────┘
+                              ▼
+              ┌───────────────────────────────┐
+              │         Output Writers        │
+              │  JSON · JSONL · CSV           │
+              │  SQL INSERT · Parquet (Ph. 3) │
+              └───────────────────────────────┘
 ```
 
 ---
 
-## 3. Unified Schema IR
+## 3. Unified Schema IR & Separate Inference Stats
 
-The core abstraction separates **structural type**, **constraints**, **semantic meaning**, and **relational links**:
+The IR captures **structure and constraints only**; empirical dataset stats live in `InferenceStats`:
 
 ```rust
 pub struct SchemaGraph {
+    pub root_model: String,
     pub models: IndexMap<String, ModelSchema>,
     pub relations: Vec<Relation>,
 }
@@ -66,16 +64,17 @@ pub struct SchemaGraph {
 pub struct ModelSchema {
     pub name: String,
     pub fields: IndexMap<String, FieldSchema>,
+    pub required: Vec<String>,
     pub primary_key: Vec<String>,
+    pub additional_properties: bool,
 }
 
 pub struct FieldSchema {
     pub ty: FieldType,
     pub nullable: bool,
-    pub null_ratio: f64,               // Default 0.0 unless nullable or inferred
-    pub semantic: Option<SemanticKind>, // Email, FullName, Phone, Uuid, IpV4, CreditCard, etc.
-    pub pii_class: Option<PiiClass>,    // DirectIdentifier, QuasiIdentifier, Sensitive, None
-    pub constraints: Constraints,       // min/max, length, regex, enum values, unique
+    pub semantic: Option<SemanticKind>,
+    pub pii_class: PiiClass,
+    pub constraints: Constraints, // min/max, length, cached Regex, unique, multiple_of, format
 }
 
 pub enum FieldType {
@@ -90,74 +89,114 @@ pub enum FieldType {
     Bytes,
     Enum(Vec<Value>),
     Array(Box<FieldSchema>),
-    Object(IndexMap<String, FieldSchema>),
-    OneOf(Vec<FieldSchema>),
-}
-
-pub struct Relation {
-    pub from_model: String,
-    pub from_field: String,
-    pub to_model: String,
-    pub to_field: String,
+    Object(ModelSchema),
+    OneOf(Vec<FieldSchema>), // Exactly one branch must match
+    AnyOf(Vec<FieldSchema>), // At least one branch must match
 }
 ```
 
-### Semantic Inference Layer
-Schemas often declare `"type": "string"` without explicit format annotations. `mocksmith` uses a lightweight heuristic layer (configurable/overridable) combining:
-* **Field name matching:** `email`, `user_email`, `phone`, `created_at`, `postal_code`, `ipv4`, `ssn`, etc.
-* **Explicit format annotations:** JSON Schema `format: "email" | "uuid" | "date-time" | "uri" | "ipv4"`.
-* **Value sampling (in `inspect` / `anonymize`):** Regex + checksum detectors (Luhn for payment cards, UUIDv4/v7, ISO-8601 dates, E.164 phones, IPv4/IPv6).
+Empirical metadata from `inspect` / sample inference lives outside the IR:
+
+```rust
+pub struct ColumnStats {
+    pub rows_scanned: u64,
+    pub null_count: u64,
+    pub null_ratio: f64,
+    pub distinct_ratio: Option<f64>,
+    pub min_num: Option<f64>,
+    pub max_num: Option<f64>,
+    pub min_len: Option<usize>,
+    pub max_len: Option<usize>,
+    pub detected_pii: Option<SemanticKind>,
+    pub pii_confidence: f64,
+}
+```
+
+### Regex Compilation & Caching
+Patterns declared in JSON Schema `pattern` are compiled **once** during schema parsing and cached inside `Constraints` (wrapped in an `Arc<Regex>`), preventing per-row regex compilation overhead and catching invalid regexes upfront at parse time (exit code `3`).
 
 ---
 
-## 4. Stateless Cross-File Pseudonymization
+## 4. Seed & Pseudonymization Security Regimes
 
-A core challenge in anonymizing real datasets is preserving **referential integrity** across multiple tables/files (e.g., `users.csv` and `orders.parquet`) without storing a giant mapping table on disk.
+`mocksmith` separates non-cryptographic fixture seeding from cryptographic pseudonymization at the type level:
 
-`mocksmith` solves this using **keyed deterministic generation**:
+```rust
+pub enum SeedSource {
+    /// Fast deterministic seeding for synthetic fixtures (ChaCha8Rng::seed_from_u64).
+    /// Explicitly NOT cryptographic — intended for repeatable tests and mock data.
+    Seeded(u64),
+    /// 256-bit keyed seed derived via HMAC-SHA256 for Phase 2 pseudonymization
+    /// (drives full-round ChaCha20Rng::from_seed).
+    Keyed([u8; 32]),
+}
+```
 
-1. Normalize the input value (with an optional namespace so `user_id` and `order_id` can either share or isolate keyspaces).
-2. Compute a 256-bit deterministic seed:
-   ```text
-   seed = HMAC-SHA256(secret_salt, namespace || 0x00 || original_bytes)
-   ```
-3. Initialize a fast deterministic PRNG (`ChaCha8Rng::from_seed(seed)`).
-4. Sample a replacement from the target **semantic generator** (e.g., `SemanticKind::Email`, `Uuid`, `FullName`, `Ipv4`) or format-preserving mask.
+### Cross-File Pseudonymization (Phase 2)
 
-### Properties
-* **Consistent across files & runs:** Given the same salt and namespace, `alice@acme.com` always produces the exact same fake email across `users.csv`, `orders.jsonl`, and `logs.csv`.
-* **Constant memory:** $O(1)$ memory regardless of row count; trivially parallelizable with `rayon`.
-* **Collision-resistant for high-entropy identifiers:** For unique keys (UUIDs, 64-bit IDs, emails with suffixing), the output domain is large enough to avoid practical collisions; an optional `--verify-unique` mode tracks seen hashes when small finite pools are used.
-* **Non-reversible by default:** Without storing a vault, anonymized outputs cannot be reversed. (An optional encrypted local mapping vault may be added in a later release for workflows that explicitly require re-identification.)
+#### 4.1 Canonical Normalization (Required for Cross-File Joins)
+Cross-file joins break if CSV represents an integer as `"42"`, JSON as `42`, or emails differ in whitespace/case. Before computing HMAC, every input value in a namespace is normalized according to its declared canonical type:
+* `string` / `identifier`: trim leading/trailing ASCII whitespace; optional `case_fold = true` (default `true` for emails/UUIDs, `false` for opaque case-sensitive IDs).
+* `integer`: parse to canonical base-10 signed integer string (`"42"`, rejecting `42.5` or normalizing `42.0` if configured).
+* `uuid`: lowercase hyphenated RFC 4122 representation (`550e8400-e29b-41d4-a716-446655440000`).
+
+The keyed seed is then derived as:
+```text
+seed = HMAC-SHA256(secret_salt, namespace_utf8 || 0x00 || canonical_type_tag || 0x00 || canonical_bytes)
+```
+
+#### 4.2 Uniqueness & Collision Tradeoffs (Honest Memory Model)
+Sampling from a finite dictionary (e.g., 500 first names × 500 last names) via HMAC is **not injective**: two distinct real emails or IDs can collide and silently corrupt primary-key uniqueness or joins.
+* **High-entropy formats (`uuid`, 64/128-bit tokens, suffixed emails like `maya.lin.7f3a@example.org`):** Birthday-bound collision probability is negligible in $O(1)$ memory.
+* **Finite/low-cardinality domains or strict primary keys:** `unique = true` / primary-key columns require either:
+  * **Verify-and-repair (`--verify-unique`, default for declared PK/unique columns):** Tracks seen output hashes in memory ($O(n)$ memory, sequential or partitioned) and increments a deterministic collision counter on collision.
+  * **Bijective format-preserving encryption (FF1-style):** Planned for fixed-width numeric IDs where $O(1)$ memory and strict injectivity are both required.
 
 ---
 
-## 5. Generation Profiles
+## 5. Privacy & Threat Model
 
-`mocksmith` supports multiple sampling profiles on the same Schema IR:
+`mocksmith` is a **local developer and data-engineering utility**, not a turnkey legal compliance certification. Users and agents must understand these security boundaries:
+
+1. **Salt entropy & dictionary attacks:** HMAC pseudonymization is only non-reversible if the secret salt is high-entropy and kept strictly secret. Small input domains (SSNs, phone numbers, dates of birth, common names) are trivially enumerable by anyone who obtains the salt.
+   * `mocksmith anonymize` enforces a minimum salt length of **32 random bytes** (erroring or requiring `--allow-weak-salt` for shorter values) and supports `--salt-file` alongside `--salt-env` so secrets never enter shell history.
+2. **`--auto` is best-effort, never a hard guarantee:** Automatic PII detection relies on column-name heuristics and value regex/checksum patterns. Free-text columns, custom IDs, rare international formats, and subtle quasi-identifiers can be missed.
+   * Production sanitization **must** use a human-reviewed `policy.toml`.
+   * Policy files default to **`on_unmatched_column = "error"` (fail-closed)** rather than silently passing unknown columns through.
+3. **Quasi-identifiers & k-anonymity:** Even when direct identifiers (names, emails, IDs) are pseudonymized, combinations of `keep` or partially masked fields (e.g., 5-digit ZIP + birth year + last 4 phone digits) can re-identify individuals. `mocksmith` documents per-strategy tradeoffs (e.g., preferring decade-level date bucketing over year-level for sensitive age data) and does not claim formal k-anonymity or differential privacy.
+4. **Stateless by design (no mapping vault):** `mocksmith` intentionally does **not** maintain a re-identification mapping vault. Maintaining a reversible vault introduces key-management and breach-amplification risks outside this tool's scope.
+5. **Memory & error-message hygiene:**
+   * `inspect` holds sampled values in memory only while computing aggregate statistics and drops them immediately afterward; reports never emit raw field values (including low-cardinality enum values) unless the user explicitly passes `--show-top-values` on non-PII columns.
+   * Parse and validation errors report line/row/column/JSON Pointer and expected type—**never** raw offending cell values.
+
+---
+
+## 6. Generation Profiles
 
 | Profile | Goal | Behavior |
 | :--- | :--- | :--- |
-| `realistic` (default) | Prototyping, demos, benchmarks | Plausible names, domains, dates, weighted nulls, realistic lengths & distributions. |
-| `edge-cases` | Unit/integration & fuzz testing | Systematically emits boundary values: `min`/`max` numbers, empty & max-length strings, nulls, empty arrays, leap/DST timestamps, multi-byte Unicode/emoji, special SQL/JSON characters. |
-| `minimal` | Fast smoke tests | Smallest valid payload satisfying all required fields and constraints. |
+| `realistic` (default) | Prototyping, demos, benchmarks | Curated plausible values respecting constraints & semantic hints; sequential `unique` enforcement in Phase 1. |
+| `edge-cases` | Unit/integration & fuzz testing | Systematically iterates boundary values per field (`min`/`max`, `0`, `-1`, `""`, max-length strings, Unicode/emoji, CSV/JSON quotes & newlines, `null` when nullable, empty arrays, leap-day/DST timestamps). |
+| `minimal` | Fast smoke tests | Smallest valid payload containing only `required` fields and minimal constraint-satisfying values. |
 
 ---
 
-## 6. Workspace & Feature Layout
+## 7. Workspace & Feature Layout
 
 ```text
 mocksmith/
+├── Cargo.toml                  # Workspace root (edition = "2024", resolver = "3")
 ├── crates/
 │   ├── mocksmith-core/
-│   │   ├── ir/           # SchemaGraph, ModelSchema, FieldSchema, Constraints
-│   │   ├── parsers/      # json_schema, openapi, sql_ddl, infer
-│   │   ├── gen/          # Seeded RNG, semantic generators, edge-case engine
-│   │   ├── anon/         # PII detector, policy engine, HMAC pseudonymizer
-│   │   └── io/           # json, jsonl, csv, sql, parquet (feature-gated)
+│   │   ├── error.rs            # Typed MocksmithError (scrubbed messages)
+│   │   ├── ir.rs               # Structural SchemaGraph, ModelSchema, FieldSchema, Constraints
+│   │   ├── stats.rs            # InferenceStats & ColumnStats (separate from IR)
+│   │   ├── semantic.rs         # Column-name & value-pattern semantic/PII heuristics
+│   │   ├── parsers/            # json_schema, infer (Phase 3: openapi, sql_ddl)
+│   │   ├── gen/                # SeedSource, data, realistic, edge_cases
+│   │   ├── validate.rs         # Structural & constraint validator
+│   │   └── io/                 # json, jsonl, csv (Phase 3: sql, parquet)
 │   └── mocksmith-cli/
-│       └── ...           # clap CLI, stdin/stdout streaming, JSON report writer
-└── bindings/             # Future: mocksmith-py (PyO3), mocksmith-js (NAPI-RS/WASM)
+│       └── ...                 # clap v4 CLI, stdin/stdout streaming, versioned JSON reports
+└── bindings/                   # Phase 3+: mocksmith-py (PyO3), mocksmith-js (NAPI-RS/WASM)
 ```
-
-Heavy dependencies (like `arrow` / `parquet` or `sqlparser`) will be gated behind Cargo features in `mocksmith-core` so library consumers only pay compile time and binary size for what they use.
