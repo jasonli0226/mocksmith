@@ -31,7 +31,7 @@ mocksmith/
 │   │       │   ├── mod.rs            # SchemaInputFormat auto-detection & dispatch
 │   │       │   ├── json_schema.rs    # Explicit JSON Schema kernel + local $ref + hard errors on unsupported keywords
 │   │       │   └── infer.rs          # CSV, JSON array & JSONL inference (drops raw samples after stats)
-│   │       ├── gen/
+│   │       ├── generator/
 │   │       │   ├── mod.rs            # SeedSource, Generator, GenerateOptions, Profile
 │   │       │   ├── data.rs           # Curated static dictionaries
 │   │       │   ├── realistic.rs      # Seeded realistic generator (jiff dates, regex-aware, sequential unique)
@@ -68,7 +68,7 @@ mocksmith/
 * `null_ratio`, `distinct_count`, `distinct_ratio`, and observed numeric/length stats live in `stats::ColumnStats`—never mixed into `FieldSchema`. Optional `GenerationHints` may pass empirical `null_ratio` to the generator without mutating the structural schema.
 
 ### 3.2 Explicit JSON Schema Supported Kernel (Hard-Error Policy)
-* **Supported keywords:** `$schema`, `$id`, `$defs`, `definitions`, `$ref` (local `#/$defs/...` and `#/definitions/...` with max recursion depth 32), `title`, `description`, `default`, `examples`, `type` (string or array including `"null"`), `properties`, `required`, `additionalProperties` (boolean), `items`, `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `uniqueItems`, `format` (`email`, `uuid`, `date`, `date-time`, `uri`, `ipv4`, `ipv6`, `hostname`), `allOf` (object property/required merging), `oneOf`, `anyOf`.
+* **Supported keywords:** `$schema`, `$id`, `$defs`, `definitions`, `$ref` (local `#/$defs/...` and `#/definitions/...` with max recursion depth 32), `title`, `description`, `default`, `examples`, `type` (string or array including `"null"`), `properties`, `required`, `additionalProperties` (boolean), `items`, `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `uniqueItems`, `format` (`email`, `uuid`, `date`, `date-time`, `uri`, `ipv4`, `ipv6`, `hostname`), `allOf` (object property/required merging), `oneOf`, `anyOf`, `x-mocksmith-unique`.
 * **Unsupported keywords:** Any structural validation keyword outside this kernel (including `if`, `then`, `else`, `not`, `dependentRequired`, `dependentSchemas`, `patternProperties`, `propertyNames`, `prefixItems`, `contains`, `unevaluatedProperties`, or remote/file `$ref`) **must fail with `MocksmithError::UnsupportedKeyword { pointer, keyword }` (exit code `3`)**—never silently ignored.
 
 ### 3.3 `SeedSource` & Determinism
