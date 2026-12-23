@@ -236,13 +236,8 @@ where
         let table_seed = derive_table_seed(options.seed_source, table_name);
         let mut rng = MockRng::from_source(table_seed);
 
-        let mut table_ctx = TableGenContext::new(
-            table_name,
-            model,
-            &table_rels,
-            &key_pool,
-            &mut rng,
-        );
+        let mut table_ctx =
+            TableGenContext::new(table_name, model, &table_rels, &key_pool, &mut rng);
 
         let tracked_for_this_table = tracked_keys_by_table
             .get(table_name)
@@ -250,12 +245,7 @@ where
             .unwrap_or_default();
 
         for row_idx in 0..row_count {
-            let full_map = table_ctx.generate_row(
-                row_idx,
-                options.profile,
-                &key_pool,
-                &mut rng,
-            )?;
+            let full_map = table_ctx.generate_row(row_idx, options.profile, &key_pool, &mut rng)?;
 
             // Phase C.1: Record referenced parent key tuples for self & child tables
             for key_cols in &tracked_for_this_table {
@@ -512,8 +502,13 @@ impl<'a> TableGenContext<'a> {
                     for col in &group {
                         let field = &self.model.fields[col];
                         if !field.constraints.auto_increment {
-                            let val =
-                                generate_single_column_value(col, field, row_idx, Profile::Realistic, rng)?;
+                            let val = generate_single_column_value(
+                                col,
+                                field,
+                                row_idx,
+                                Profile::Realistic,
+                                rng,
+                            )?;
                             map.insert(col.clone(), val);
                         }
                     }
@@ -532,7 +527,8 @@ impl<'a> TableGenContext<'a> {
                     let base_val = map[&col].clone();
                     let base_seq = self.seen_non_fk_tuples[group_idx].len();
                     for offset in 0..2048usize {
-                        let Some(candidate) = disambiguate_unique(&base_val, field, base_seq + offset)
+                        let Some(candidate) =
+                            disambiguate_unique(&base_val, field, base_seq + offset)
                         else {
                             break;
                         };
@@ -935,8 +931,7 @@ fn generate_single_column_value(
 }
 
 fn tuple_has_null(map: &Map<String, Value>, cols: &[String]) -> bool {
-    cols.iter()
-        .any(|c| map.get(c).is_none_or(Value::is_null))
+    cols.iter().any(|c| map.get(c).is_none_or(Value::is_null))
 }
 
 fn encode_tuple(map: &Map<String, Value>, cols: &[String]) -> String {
@@ -994,7 +989,11 @@ mod tests {
         };
 
         let ds = generate_relational(&parsed.graph, &opts).expect("valid relational dataset");
-        assert_eq!(ds.summary.violation_count, 0, "{:?}", ds.summary.sample_violations);
+        assert_eq!(
+            ds.summary.violation_count, 0,
+            "{:?}",
+            ds.summary.sample_violations
+        );
         assert_eq!(ds.tables["users"].len(), 5);
         assert_eq!(ds.tables["user_profiles"].len(), 5);
         assert_eq!(ds.tables["user_roles"].len(), 12);
@@ -1024,7 +1023,12 @@ mod tests {
         // Verify join-table composite PK has 12 unique (user_id, role_id) pairs
         let pairs: HashSet<(i64, i64)> = ds.tables["user_roles"]
             .iter()
-            .map(|r| (r["user_id"].as_i64().unwrap(), r["role_id"].as_i64().unwrap()))
+            .map(|r| {
+                (
+                    r["user_id"].as_i64().unwrap(),
+                    r["role_id"].as_i64().unwrap(),
+                )
+            })
             .collect();
         assert_eq!(pairs.len(), 12);
     }
@@ -1100,9 +1104,15 @@ mod tests {
                 ds.summary.sample_violations
             );
             // Row 0 non-null self-FK points to itself (id == 1)
-            assert_eq!(ds.tables["org_nodes"][0]["parent_id"], ds.tables["org_nodes"][0]["id"]);
+            assert_eq!(
+                ds.tables["org_nodes"][0]["parent_id"],
+                ds.tables["org_nodes"][0]["id"]
+            );
             if profile == Profile::Minimal {
-                assert_eq!(ds.tables["org_nodes"][0]["label"], Value::String("root".into()));
+                assert_eq!(
+                    ds.tables["org_nodes"][0]["label"],
+                    Value::String("root".into())
+                );
             }
         }
     }

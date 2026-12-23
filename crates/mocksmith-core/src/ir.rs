@@ -69,13 +69,19 @@ impl SchemaGraph {
             let Some(&from_idx) = index_of.get(rel.from_model.as_str()) else {
                 return Err(MocksmithError::SchemaParse {
                     pointer: "/relations".to_string(),
-                    message: format!("relation references unknown child table '{}'", rel.from_model),
+                    message: format!(
+                        "relation references unknown child table '{}'",
+                        rel.from_model
+                    ),
                 });
             };
             let Some(&to_idx) = index_of.get(rel.to_model.as_str()) else {
                 return Err(MocksmithError::SchemaParse {
                     pointer: "/relations".to_string(),
-                    message: format!("relation references unknown parent table '{}'", rel.to_model),
+                    message: format!(
+                        "relation references unknown parent table '{}'",
+                        rel.to_model
+                    ),
                 });
             };
             if from_idx == to_idx {

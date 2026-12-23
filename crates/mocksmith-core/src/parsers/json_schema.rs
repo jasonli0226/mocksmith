@@ -131,9 +131,7 @@ pub(crate) fn parse_model_node(
 }
 
 fn is_allowed_vendor_extension(key: &str, flavor: SchemaFlavor) -> bool {
-    flavor != SchemaFlavor::JsonSchema
-        && key.starts_with("x-")
-        && !key.starts_with("x-mocksmith-")
+    flavor != SchemaFlavor::JsonSchema && key.starts_with("x-") && !key.starts_with("x-mocksmith-")
 }
 
 fn check_supported_keywords(
@@ -308,28 +306,14 @@ fn parse_field(
     // Handle `oneOf` and `anyOf` distinctly
     if let Some(one_of_val) = obj.get("oneOf") {
         let mut field = parse_combinator(
-            root,
-            one_of_val,
-            pointer,
-            "oneOf",
-            field_name,
-            depth,
-            true,
-            flavor,
+            root, one_of_val, pointer, "oneOf", field_name, depth, true, flavor,
         )?;
         field.nullable |= oa_nullable;
         return Ok(field);
     }
     if let Some(any_of_val) = obj.get("anyOf") {
         let mut field = parse_combinator(
-            root,
-            any_of_val,
-            pointer,
-            "anyOf",
-            field_name,
-            depth,
-            false,
-            flavor,
+            root, any_of_val, pointer, "anyOf", field_name, depth, false, flavor,
         )?;
         field.nullable |= oa_nullable;
         return Ok(field);

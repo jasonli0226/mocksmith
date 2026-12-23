@@ -194,7 +194,8 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     let profile: Profile = args.profile.into();
     let output_format: OutputFormat = args.format.into();
 
-    let outcome = if loaded.resolved_format == SchemaInputFormat::Sql || loaded.graph.is_multi_model()
+    let outcome = if loaded.resolved_format == SchemaInputFormat::Sql
+        || loaded.graph.is_multi_model()
     {
         run_relational(
             &args,
@@ -335,8 +336,14 @@ fn run_single_model(
         None => (Box::new(BufWriter::new(std::io::stdout())), None),
     };
 
-    let mut record_writer =
-        create_writer_with_sql(writer, output_format, &model, profile, args.max_bytes, &sql_options)?;
+    let mut record_writer = create_writer_with_sql(
+        writer,
+        output_format,
+        &model,
+        profile,
+        args.max_bytes,
+        &sql_options,
+    )?;
 
     const MAX_SAMPLE_VIOLATIONS: usize = 20;
     let mut violation_count = 0usize;
@@ -357,7 +364,8 @@ fn run_single_model(
 
     let bytes_written = record_writer.finish()?;
     if let Some((temp, dest)) = temp_opt {
-        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+        temp.persist(&dest)
+            .map_err(|e| MocksmithError::Io(e.error))?;
     }
 
     let mut resolved = json!({
@@ -499,7 +507,8 @@ fn run_relational(
         })?;
         let bytes = record_writer.finish()?;
         if let Some((temp, dest)) = temp_opt {
-            temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+            temp.persist(&dest)
+                .map_err(|e| MocksmithError::Io(e.error))?;
         }
         (summary, bytes)
     };
@@ -537,7 +546,10 @@ fn stream_multi_sql(
         Some(path) => {
             let temp = create_sibling_temp(path)?;
             let cloned = temp.as_file().try_clone()?;
-            (Box::new(BufWriter::new(cloned)), Some((temp, path.to_path_buf())))
+            (
+                Box::new(BufWriter::new(cloned)),
+                Some((temp, path.to_path_buf())),
+            )
         }
         None => (Box::new(BufWriter::new(std::io::stdout())), None),
     };
@@ -555,7 +567,8 @@ fn stream_multi_sql(
 
     let bytes = sql_writer.finish()?;
     if let Some((temp, dest)) = temp_opt {
-        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+        temp.persist(&dest)
+            .map_err(|e| MocksmithError::Io(e.error))?;
     }
     Ok((summary, bytes))
 }
@@ -570,7 +583,10 @@ fn stream_multi_json(
         Some(path) => {
             let temp = create_sibling_temp(path)?;
             let cloned = temp.as_file().try_clone()?;
-            (Box::new(BufWriter::new(cloned)), Some((temp, path.to_path_buf())))
+            (
+                Box::new(BufWriter::new(cloned)),
+                Some((temp, path.to_path_buf())),
+            )
         }
         None => (Box::new(BufWriter::new(std::io::stdout())), None),
     };
@@ -597,7 +613,8 @@ fn stream_multi_json(
 
     let bytes = json_writer.finish()?;
     if let Some((temp, dest)) = temp_opt {
-        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+        temp.persist(&dest)
+            .map_err(|e| MocksmithError::Io(e.error))?;
     }
     Ok((summary, bytes))
 }
@@ -679,7 +696,8 @@ fn stream_to_out_dir(
 
     // Persist all staged temp files atomically only after every table succeeded
     for (temp, dest) in staged_temps {
-        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+        temp.persist(&dest)
+            .map_err(|e| MocksmithError::Io(e.error))?;
     }
 
     Ok((summary, total_bytes))

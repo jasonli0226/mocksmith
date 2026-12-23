@@ -42,14 +42,14 @@ pub fn parse_openapi_value(root: &Value, component: Option<&str>) -> Result<Sche
         });
     }
 
-    let version = obj
-        .get("openapi")
-        .and_then(Value::as_str)
-        .ok_or_else(|| MocksmithError::SchemaParse {
-            pointer: "/openapi".to_string(),
-            message: "missing or non-string 'openapi' version field (expected 3.0.x or 3.1.x)"
-                .to_string(),
-        })?;
+    let version =
+        obj.get("openapi")
+            .and_then(Value::as_str)
+            .ok_or_else(|| MocksmithError::SchemaParse {
+                pointer: "/openapi".to_string(),
+                message: "missing or non-string 'openapi' version field (expected 3.0.x or 3.1.x)"
+                    .to_string(),
+            })?;
 
     let flavor = if version.starts_with("3.0.") {
         SchemaFlavor::OpenApi30
@@ -58,9 +58,7 @@ pub fn parse_openapi_value(root: &Value, component: Option<&str>) -> Result<Sche
     } else {
         return Err(MocksmithError::SchemaParse {
             pointer: "/openapi".to_string(),
-            message: format!(
-                "unsupported OpenAPI version '{version}' (expected 3.0.x or 3.1.x)"
-            ),
+            message: format!("unsupported OpenAPI version '{version}' (expected 3.0.x or 3.1.x)"),
         });
     };
 
@@ -187,11 +185,23 @@ components:
         let root = graph.root().unwrap();
         assert_eq!(root.name, "Customer");
         assert_eq!(root.fields["id"].constraints.exclusive_min_int, Some(1));
-        assert_eq!(root.fields["id"].constraints.min_int, Some(i64::from(i32::MIN)));
-        assert_eq!(root.fields["id"].constraints.max_int, Some(i64::from(i32::MAX)));
-        assert_eq!(root.fields["score"].constraints.exclusive_max_float, Some(100.0));
+        assert_eq!(
+            root.fields["id"].constraints.min_int,
+            Some(i64::from(i32::MIN))
+        );
+        assert_eq!(
+            root.fields["id"].constraints.max_int,
+            Some(i64::from(i32::MAX))
+        );
+        assert_eq!(
+            root.fields["score"].constraints.exclusive_max_float,
+            Some(100.0)
+        );
         assert_eq!(root.fields["score"].constraints.max_float, None);
-        assert_eq!(root.fields["secret"].semantic, Some(SemanticKind::SecretToken));
+        assert_eq!(
+            root.fields["secret"].semantic,
+            Some(SemanticKind::SecretToken)
+        );
         assert!(root.fields["nickname"].nullable);
         assert!(root.fields["address"].nullable);
 
@@ -206,7 +216,10 @@ components:
             .unwrap();
             for (idx, rec) in generator.take_records(10).unwrap().iter().enumerate() {
                 let viols = validate_record(rec, &graph, idx);
-                assert!(viols.is_empty(), "profile {profile:?} record {idx}: {viols:?}");
+                assert!(
+                    viols.is_empty(),
+                    "profile {profile:?} record {idx}: {viols:?}"
+                );
                 if profile == Profile::Realistic {
                     let b64 = rec["payload"].as_str().unwrap();
                     assert!(!b64.is_empty());

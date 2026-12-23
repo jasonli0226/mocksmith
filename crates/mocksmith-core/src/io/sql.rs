@@ -49,10 +49,7 @@ impl<W: Write> SqlInsertWriter<W> {
                 "--sql-batch-size must be at least 1".to_string(),
             ));
         }
-        let table_name = options
-            .table_name
-            .as_deref()
-            .unwrap_or(&model.name);
+        let table_name = options.table_name.as_deref().unwrap_or(&model.name);
         let columns = select_columns(model, profile);
         let quoted_table = quote_identifier(table_name, options.dialect);
         let quoted_columns_list = columns
@@ -138,7 +135,12 @@ struct ActiveSqlTable {
 }
 
 impl<W: Write> MultiTableSqlWriter<W> {
-    pub fn new(writer: W, dialect: SqlDialect, batch_size: usize, max_bytes: Option<u64>) -> Result<Self> {
+    pub fn new(
+        writer: W,
+        dialect: SqlDialect,
+        batch_size: usize,
+        max_bytes: Option<u64>,
+    ) -> Result<Self> {
         if batch_size == 0 {
             return Err(MocksmithError::InvalidArgument(
                 "--sql-batch-size must be at least 1".to_string(),
@@ -153,7 +155,12 @@ impl<W: Write> MultiTableSqlWriter<W> {
         })
     }
 
-    pub fn begin_table(&mut self, table_name: &str, model: &ModelSchema, profile: Profile) -> Result<()> {
+    pub fn begin_table(
+        &mut self,
+        table_name: &str,
+        model: &ModelSchema,
+        profile: Profile,
+    ) -> Result<()> {
         self.flush_current_table()?;
         let columns = select_columns(model, profile);
         let quoted_table = quote_identifier(table_name, self.dialect);
@@ -406,8 +413,10 @@ mod tests {
             .insert("name".into(), FieldSchema::new(FieldType::String));
         m.fields
             .insert("active".into(), FieldSchema::new(FieldType::Bool));
-        m.fields
-            .insert("meta".into(), FieldSchema::new(FieldType::Object(ModelSchema::new("meta"))));
+        m.fields.insert(
+            "meta".into(),
+            FieldSchema::new(FieldType::Object(ModelSchema::new("meta"))),
+        );
         m.required = vec!["id".into(), "name".into(), "active".into(), "meta".into()];
         m
     }
@@ -469,7 +478,9 @@ mod tests {
             w.finish().unwrap();
         }
         let my_sql = String::from_utf8(my_buf).unwrap();
-        assert!(my_sql.starts_with("INSERT INTO `users` (`id`, `name`, `active`, `meta`) VALUES\n"));
+        assert!(
+            my_sql.starts_with("INSERT INTO `users` (`id`, `name`, `active`, `meta`) VALUES\n")
+        );
         assert!(my_sql.contains("'O''Reilly\\\\path'"));
     }
 

@@ -231,10 +231,9 @@ fn multi_table_sql_ddl_generates_topological_sql_and_grouped_json() {
         "parent table users must be emitted before child table orders"
     );
     assert!(sql_text.contains(r#"INSERT INTO "users" ("id", "email", "manager_id") VALUES"#));
-    assert!(
-        sql_text
-            .contains(r#"INSERT INTO "orders" ("id", "user_id", "status", "total", "created_at") VALUES"#)
-    );
+    assert!(sql_text.contains(
+        r#"INSERT INTO "orders" ("id", "user_id", "status", "total", "created_at") VALUES"#
+    ));
     let report: Value = serde_json::from_slice(&sql_out.stderr).unwrap();
     assert_eq!(report["metrics"]["rows_emitted"], 10);
     assert_eq!(report["validation"]["violations"], 0);
@@ -429,16 +428,32 @@ fn phase3a_error_exit_codes_are_precise() {
     )
     .unwrap();
     let res = mocksmith_bin()
-        .args(["generate", "--schema", cyc_path.to_str().unwrap(), "--format", "sql"])
+        .args([
+            "generate",
+            "--schema",
+            cyc_path.to_str().unwrap(),
+            "--format",
+            "sql",
+        ])
         .output()
         .unwrap();
     assert_eq!(res.status.code(), Some(3));
 
     // 6. Unsupported SQL column type -> exit 3
     let bad_type = dir.path().join("bad_type.sql");
-    fs::write(&bad_type, "CREATE TABLE bin (id INT PRIMARY KEY, raw BYTEA);\n").unwrap();
+    fs::write(
+        &bad_type,
+        "CREATE TABLE bin (id INT PRIMARY KEY, raw BYTEA);\n",
+    )
+    .unwrap();
     let res = mocksmith_bin()
-        .args(["generate", "--schema", bad_type.to_str().unwrap(), "--format", "sql"])
+        .args([
+            "generate",
+            "--schema",
+            bad_type.to_str().unwrap(),
+            "--format",
+            "sql",
+        ])
         .output()
         .unwrap();
     assert_eq!(res.status.code(), Some(3));

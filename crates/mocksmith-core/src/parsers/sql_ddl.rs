@@ -8,9 +8,7 @@ use sqlparser::ast::{
     EnumMember, ExactNumberInfo, Expr, GeneratedAs, ObjectName, Statement, TableConstraint,
     UnaryOperator, UserDefinedTypeRepresentation, Value as SqlValue,
 };
-use sqlparser::dialect::{
-    Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
-};
+use sqlparser::dialect::{Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 
 use crate::error::{MocksmithError, Result};
@@ -171,7 +169,8 @@ pub fn parse_sql_ddl_str(input: &str, dialect: SqlDialect) -> Result<SqlParseRes
                 if dialect == SqlDialect::Sqlite && model.primary_key.len() == 1 {
                     let pk_col = model.primary_key[0].clone();
                     if let Some(field) = model.fields.get_mut(&pk_col) {
-                        if matches!(field.ty, FieldType::Integer) && !field.constraints.auto_increment
+                        if matches!(field.ty, FieldType::Integer)
+                            && !field.constraints.auto_increment
                         {
                             field.constraints.auto_increment = true;
                             field.constraints.unique = true;
@@ -679,9 +678,7 @@ fn map_sql_data_type(
         }
         other => Err(MocksmithError::SchemaParse {
             pointer,
-            message: format!(
-                "unsupported SQL column type '{other}' on '{table_name}.{col_name}'"
-            ),
+            message: format!("unsupported SQL column type '{other}' on '{table_name}.{col_name}'"),
         }),
     }
 }
@@ -1106,7 +1103,11 @@ mod tests {
             parsed.graph.models["tenants_users"].primary_key,
             vec!["tenant_id", "user_id"]
         );
-        assert!(!parsed.graph.models["tenants_users"].fields["tenant_id"].constraints.unique);
+        assert!(
+            !parsed.graph.models["tenants_users"].fields["tenant_id"]
+                .constraints
+                .unique
+        );
         assert_eq!(
             parsed.graph.models["audit_logs"].unique_constraints,
             vec![vec!["tenant_id".to_string(), "code".to_string()]]
