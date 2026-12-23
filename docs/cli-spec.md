@@ -204,6 +204,7 @@ mocksmith validate \
   [--json]
 ```
 
+* `--max-errors <N>` defaults to `100` (caps the number of violation entries emitted; `0` emits `violations: []` while still reporting exact `violation_count` and `truncated: true` when violations exist).
 * Exits `0` if all records pass, `3` if the schema itself is invalid/unsupported, and `5` if one or more records violate the schema.
 * Violation objects report `{ "record_index", "pointer", "rule", "message" }`—never echoing raw field values.
 
