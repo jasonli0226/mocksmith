@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -40,6 +42,182 @@ impl SchemaGraph {
                 message: format!("root model '{}' not found in schema graph", self.root_model),
             })
     }
+
+    pub fn is_multi_model(&self) -> bool {
+        self.models.len() > 1
+    }
+
+    /// Return all model names in deterministic topological order (parents before children).
+    ///
+    /// Self-referential relations (`from_model == to_model`) are allowed and excluded from
+    /// ordering edges. Ties break strictly by declaration order in `self.models`.
+    /// Multi-table cycles fail with [`MocksmithError::SchemaParse`].
+    pub fn topological_order(&self) -> Result<Vec<String>> {
+        let model_names: Vec<String> = self.models.keys().cloned().collect();
+        let index_of: HashMap<&str, usize> = model_names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i))
+            .collect();
+
+        let n = model_names.len();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut in_degree = vec![0usize; n];
+        let mut seen_edges: HashSet<(usize, usize)> = HashSet::new();
+
+        for rel in &self.relations {
+            let Some(&from_idx) = index_of.get(rel.from_model.as_str()) else {
+                return Err(MocksmithError::SchemaParse {
+                    pointer: "/relations".to_string(),
+                    message: format!("relation references unknown child table '{}'", rel.from_model),
+                });
+            };
+            let Some(&to_idx) = index_of.get(rel.to_model.as_str()) else {
+                return Err(MocksmithError::SchemaParse {
+                    pointer: "/relations".to_string(),
+                    message: format!("relation references unknown parent table '{}'", rel.to_model),
+                });
+            };
+            if from_idx == to_idx {
+                continue;
+            }
+            // Edge direction: parent (to_idx) -> child (from_idx)
+            if seen_edges.insert((to_idx, from_idx)) {
+                adj[to_idx].push(from_idx);
+                in_degree[from_idx] += 1;
+            }
+        }
+
+        for neighbors in &mut adj {
+            neighbors.sort_unstable();
+        }
+
+        let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
+        for (idx, &deg) in in_degree.iter().enumerate() {
+            if deg == 0 {
+                ready.push(Reverse(idx));
+            }
+        }
+
+        let mut order = Vec::with_capacity(n);
+        while let Some(Reverse(u)) = ready.pop() {
+            order.push(model_names[u].clone());
+            for &v in &adj[u] {
+                in_degree[v] -= 1;
+                if in_degree[v] == 0 {
+                    ready.push(Reverse(v));
+                }
+            }
+        }
+
+        if order.len() < n {
+            let cycle = find_cycle_path(&model_names, &adj, &in_degree);
+            return Err(MocksmithError::SchemaParse {
+                pointer: "/relations".to_string(),
+                message: format!("cyclic foreign-key dependency detected: {cycle}"),
+            });
+        }
+
+        Ok(order)
+    }
+
+    /// Return the topological order restricted to `target` and all of its transitive parent tables.
+    pub fn ancestors_and_self(&self, target: &str) -> Result<Vec<String>> {
+        if !self.models.contains_key(target) {
+            return Err(MocksmithError::InvalidArgument(format!(
+                "table '{target}' not found in schema"
+            )));
+        }
+        let full_order = self.topological_order()?;
+        let mut needed: HashSet<&str> = HashSet::new();
+        let mut stack = vec![target];
+        needed.insert(target);
+
+        while let Some(curr) = stack.pop() {
+            for rel in &self.relations {
+                if rel.from_model == curr
+                    && rel.to_model != curr
+                    && needed.insert(rel.to_model.as_str())
+                {
+                    stack.push(rel.to_model.as_str());
+                }
+            }
+        }
+
+        Ok(full_order
+            .into_iter()
+            .filter(|name| needed.contains(name.as_str()))
+            .collect())
+    }
+}
+
+fn find_cycle_path(model_names: &[String], adj: &[Vec<usize>], in_degree: &[usize]) -> String {
+    // Remaining nodes with in_degree > 0 form at least one directed cycle (parent -> child).
+    // Reverse edges so child -> parent reads naturally in error output.
+    let n = model_names.len();
+    let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (u, neighbors) in adj.iter().enumerate() {
+        if in_degree[u] == 0 {
+            continue;
+        }
+        for &v in neighbors {
+            if in_degree[v] > 0 {
+                rev[v].push(u);
+            }
+        }
+    }
+    for list in &mut rev {
+        list.sort_unstable();
+    }
+
+    let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
+    let mut stack: Vec<usize> = Vec::new();
+
+    fn dfs(
+        u: usize,
+        rev: &[Vec<usize>],
+        state: &mut [u8],
+        stack: &mut Vec<usize>,
+    ) -> Option<Vec<usize>> {
+        state[u] = 1;
+        stack.push(u);
+        for &v in &rev[u] {
+            if state[v] == 1 {
+                if let Some(pos) = stack.iter().position(|&x| x == v) {
+                    let mut cycle = stack[pos..].to_vec();
+                    cycle.push(v);
+                    return Some(cycle);
+                }
+            } else if state[v] == 0 {
+                if let Some(cycle) = dfs(v, rev, state, stack) {
+                    return Some(cycle);
+                }
+            }
+        }
+        stack.pop();
+        state[u] = 2;
+        None
+    }
+
+    for start in 0..n {
+        if in_degree[start] > 0 && state[start] == 0 {
+            if let Some(cycle) = dfs(start, &rev, &mut state, &mut stack) {
+                return cycle
+                    .into_iter()
+                    .map(|idx| model_names[idx].as_str())
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+            }
+        }
+    }
+
+    model_names
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| in_degree[*i] > 0)
+        .map(|(_, name)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Structural definition of a record/object/table model.
@@ -51,6 +229,8 @@ pub struct ModelSchema {
     pub required: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub primary_key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique_constraints: Vec<Vec<String>>,
     #[serde(default = "default_true")]
     pub additional_properties: bool,
 }
@@ -66,6 +246,7 @@ impl ModelSchema {
             fields: IndexMap::new(),
             required: Vec::new(),
             primary_key: Vec::new(),
+            unique_constraints: Vec::new(),
             additional_properties: true,
         }
     }
@@ -75,13 +256,57 @@ impl ModelSchema {
     }
 }
 
-/// Foreign-key relation between two models (used in Phase 3 relational generation).
+/// Foreign-key relation between two models (supports single-column and composite FKs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
     pub from_model: String,
-    pub from_field: String,
+    pub from_fields: Vec<String>,
     pub to_model: String,
-    pub to_field: String,
+    pub to_fields: Vec<String>,
+}
+
+impl Relation {
+    pub fn single(
+        from_model: impl Into<String>,
+        from_field: impl Into<String>,
+        to_model: impl Into<String>,
+        to_field: impl Into<String>,
+    ) -> Self {
+        Self {
+            from_model: from_model.into(),
+            from_fields: vec![from_field.into()],
+            to_model: to_model.into(),
+            to_fields: vec![to_field.into()],
+        }
+    }
+
+    pub fn composite(
+        from_model: impl Into<String>,
+        from_fields: Vec<String>,
+        to_model: impl Into<String>,
+        to_fields: Vec<String>,
+    ) -> Result<Self> {
+        if from_fields.is_empty() || from_fields.len() != to_fields.len() {
+            return Err(MocksmithError::SchemaParse {
+                pointer: "/relations".to_string(),
+                message: format!(
+                    "foreign key column arity mismatch: {} child column(s) vs {} parent column(s)",
+                    from_fields.len(),
+                    to_fields.len()
+                ),
+            });
+        }
+        Ok(Self {
+            from_model: from_model.into(),
+            from_fields,
+            to_model: to_model.into(),
+            to_fields,
+        })
+    }
+
+    pub fn is_self_referential(&self) -> bool {
+        self.from_model == self.to_model
+    }
 }
 
 /// Purely structural field specification.
@@ -355,6 +580,12 @@ pub struct Constraints {
     #[serde(default)]
     pub unique: bool,
 
+    #[serde(default)]
+    pub auto_increment: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_scale: Option<u8>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<CompiledPattern>,
 
@@ -395,5 +626,68 @@ impl Constraints {
             (None, None) => low + 1_000.0,
         };
         if low <= high { (low, high) } else { (low, low) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topological_order_places_parents_before_children_deterministically() {
+        let mut models = IndexMap::new();
+        models.insert("order_items".into(), ModelSchema::new("order_items"));
+        models.insert("orders".into(), ModelSchema::new("orders"));
+        models.insert("users".into(), ModelSchema::new("users"));
+        models.insert("products".into(), ModelSchema::new("products"));
+
+        let graph = SchemaGraph {
+            root_model: "order_items".into(),
+            models,
+            relations: vec![
+                Relation::single("orders", "user_id", "users", "id"),
+                Relation::single("order_items", "order_id", "orders", "id"),
+                Relation::single("order_items", "product_id", "products", "id"),
+                Relation::single("users", "manager_id", "users", "id"), // self-FK allowed
+            ],
+        };
+
+        let order = graph.topological_order().expect("acyclic");
+        assert_eq!(order, vec!["users", "orders", "products", "order_items"]);
+
+        let anc = graph.ancestors_and_self("orders").expect("ancestors");
+        assert_eq!(anc, vec!["users", "orders"]);
+    }
+
+    #[test]
+    fn topological_order_rejects_multi_table_cycles() {
+        let mut models = IndexMap::new();
+        models.insert("a".into(), ModelSchema::new("a"));
+        models.insert("b".into(), ModelSchema::new("b"));
+
+        let graph = SchemaGraph {
+            root_model: "a".into(),
+            models,
+            relations: vec![
+                Relation::single("a", "b_id", "b", "id"),
+                Relation::single("b", "a_id", "a", "id"),
+            ],
+        };
+
+        let err = graph.topological_order().unwrap_err();
+        assert!(matches!(err, MocksmithError::SchemaParse { .. }));
+        assert!(err.to_string().contains("cyclic foreign-key"));
+    }
+
+    #[test]
+    fn composite_relation_rejects_arity_mismatch() {
+        let err = Relation::composite(
+            "child",
+            vec!["a".into(), "b".into()],
+            "parent",
+            vec!["x".into()],
+        )
+        .unwrap_err();
+        assert!(matches!(err, MocksmithError::SchemaParse { .. }));
     }
 }
