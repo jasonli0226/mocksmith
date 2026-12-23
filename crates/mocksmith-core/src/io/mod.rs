@@ -3,7 +3,7 @@ pub mod json;
 pub mod reader;
 pub mod sql;
 
-pub use reader::{RecordReader, create_reader};
+pub use reader::{RecordReader, create_reader, sniff_data_format};
 pub use sql::{MultiTableJsonWriter, MultiTableSqlWriter, SqlInsertWriter, SqlWriterOptions};
 
 use std::io::Write;

@@ -3,7 +3,7 @@
 **Schema-driven synthetic data generator & referentially-consistent dataset anonymizer in Rust — built for applications, CLIs, and AI agents.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Status: v0.3.0](https://img.shields.io/badge/status-v0.3.0%20phase%203a-brightgreen.svg)](docs/roadmap.md)
+[![Status: v0.4.0](https://img.shields.io/badge/status-v0.4.0%20phase%203c-brightgreen.svg)](docs/roadmap.md)
 
 `mocksmith` is a zero-dependency Rust library and standalone CLI that solves two related problems with one unified schema engine:
 
@@ -15,7 +15,7 @@
 ## Why `mocksmith`?
 
 ### For Developers & Applications
-* **One binary, zero runtime dependencies:** Drop into CI/CD pipelines, local dev seeders, test suites, or embed `mocksmith-core` directly into Rust apps (and later Python/TypeScript via `PyO3` / `NAPI-RS` / `WASM`).
+* **One binary, native language bindings:** Drop the standalone CLI into CI/CD pipelines, embed `mocksmith-core` directly in Rust apps, or use the native Python (`PyO3` / `maturin`) and Node.js (`NAPI-RS`) packages in `bindings/`.
 * **Format-preserving, consistent pseudonymization:** Instead of destroying data with `***`, `alice@acme.com` deterministically maps to the same realistic fake `maya.lin@example.org` across `users.csv` and `orders.jsonl`—keeping joins, schemas, and bug reproductions intact.
 * **Fast & streaming:** Processes line-delimited and columnar datasets in bounded memory.
 
@@ -131,14 +131,44 @@ for row in generator.take_records(100)? {
 
 ---
 
+## Python & Node.js Native Bindings
+
+### Python (`bindings/python` — PyO3 + `maturin`, `abi3-py39`)
+```python
+import mocksmith
+
+rows = mocksmith.generate(schema_json, rows=20, seed=42, validate=True)
+sql = mocksmith.generate_sql(ddl_sql, dialect="sqlite", table_rows={"users": 5, "orders": 20})["sql"]
+
+anon = mocksmith.Anonymizer(policy_toml, salt=secret_32_byte_salt, verify_unique=True)
+safe_users = anon.anonymize_records("users", users_rows)["records"]
+safe_orders = anon.anonymize_records("orders", orders_rows)["records"]
+```
+
+### Node.js (`bindings/node` — `NAPI-RS` + auto-generated `index.d.ts`)
+```js
+import { generate, generateSql, Anonymizer } from 'mocksmith'
+
+const rows = generate(schemaJson, { rows: 20, seed: 42, validate: true })
+const { sql } = generateSql(ddlSql, { dialect: 'postgres', tableRows: { users: 5, orders: 20 } })
+
+const anon = new Anonymizer(policyToml, { salt: secret32ByteBuffer, verifyUnique: true })
+const safeUsers = anon.anonymizeRecords('users', usersRows).records
+const safeOrders = anon.anonymizeRecords('orders', ordersRows).records
+```
+
+---
+
 ## Documentation
 
 * [Architecture & Design](docs/architecture.md) — Structural Schema IR, `SeedSource` separation, canonical HMAC pseudonymization, and Threat Model.
 * [CLI Specification](docs/cli-spec.md) — Commands, flags, exit codes, versioned JSON reports, and `policy.toml` specification.
 * [AI Agent Integration Guide](docs/ai-agent-integration.md) — Token-efficient workflows, honest privacy guardrails, and agent ergonomics.
+* [Official Agent Skill](skills/mocksmith/SKILL.md) — Concise `agentskills.io`-formatted skill (`SKILL.md`, `REFERENCE.md`, `EXAMPLES.md`) for coding and data agents.
 * [Phase 1 Technical Spec](docs/phase1-spec.md) — Detailed `v0.1.0` crate design, supported JSON Schema kernel, and verification plan.
 * [Phase 2 Technical Spec](docs/phase2-spec.md) — Detailed `v0.2.0` dataset anonymizer, fail-closed TOML policy engine, salted collision guard, and streaming/Rayon design.
 * [Phase 3A Technical Spec](docs/phase3a-spec.md) — Detailed `v0.3.0` SQL DDL parser, streaming topological FK generator, SQL `INSERT` writer, and OpenAPI 3.0/3.1 parser.
+* [Phase 3C Technical Spec](docs/phase3c-spec.md) — Detailed `v0.4.0` Python (`PyO3`), Node.js (`NAPI-RS`), and Agent Skill packaging spec.
 * [Changelog](CHANGELOG.md) — Release history and behavior-change notes.
 * [Roadmap](docs/roadmap.md) — Phased delivery milestones and non-goals.
 
@@ -152,6 +182,11 @@ mocksmith/
 ├── crates/
 │   ├── mocksmith-core/        # Pure Rust engine (no CLI/IO assumptions)
 │   └── mocksmith-cli/         # Standalone CLI binary (`mocksmith`)
+├── bindings/
+│   ├── python/                # PyO3 + maturin (`abi3-py39`) wheel + `.pyi` stubs
+│   └── node/                  # NAPI-RS native addon + auto-generated `index.d.ts`
+├── skills/
+│   └── mocksmith/             # Official Agent Skill (`SKILL.md`, `REFERENCE.md`, `EXAMPLES.md`)
 ├── docs/                      # Architecture, CLI spec, agent guides, roadmap
 ├── LICENSE-MIT
 └── LICENSE-APACHE

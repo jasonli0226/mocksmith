@@ -2,6 +2,20 @@
 
 All notable changes to `mocksmith` are documented in this file.
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- **Python Native Bindings (`bindings/python`, `PyO3` + `maturin`, `abi3-py39`)**:
+  - Exposes `generate`, `generate_relational`, `generate_sql`, `inspect`, `inspect_file`, `emit_policy`, `validate`, stateful `Anonymizer` (cross-dataset join consistency + salted collision guard), `anonymize_records`, and `anonymize_text`.
+  - Native PyO3 exception hierarchy (`MocksmithError` with `InvalidArgumentError`, `SchemaError`, `PolicyError`, `ValidationError` carrying `.violations`, `AnonymizeError`, `GenerationError`, `DataParseError`, `IoError`), strict Python ↔ JSON conversion (rejecting `NaN`/`Infinity`, non-string keys, and `bool` passed as integer options), GIL release (`py.allow_threads`), redacted `repr(Anonymizer)`, complete PEP 484 `.pyi` stubs + `py.typed`, and `pytest` suite.
+- **Node.js Native Bindings (`bindings/node`, `NAPI-RS` v2)**:
+  - Exposes `version`, `generate`, `generateRelational`, `generateSql`, `inspect`, `inspectFile`, `emitPolicy`, `validate`, stateful `Anonymizer`, `anonymizeRecords`, and `anonymizeText` with auto-generated `index.d.ts` and CJS loader (`index.js`).
+  - Strict JS ↔ JSON conversion (rejecting `NaN`/`Infinity`/`Symbol`/`Function` and `undefined` array elements, preserving exact integers and emitting `BigInt` outside JS safe-integer bounds), strict `number | bigint` seed validation (using lossless `BigInt::get_u64()`), `Uint8Array` (including Node `Buffer`) and `string` salt support, machine-readable `[MOCKSMITH_*]` privacy-scrubbed error codes, and `node --test` suite.
+- **Official Agent Skill (`skills/mocksmith/`)**:
+  - Added `SKILL.md` (<100 lines, third-person trigger description, exit-code & privacy contract), `REFERENCE.md`, and `EXAMPLES.md`.
+- **`mocksmith-core` Binding Helpers**:
+  - Added `parsers::infer::infer_from_records`, `Anonymizer::anonymize_records`, `Anonymizer::anonymize_text`, `sniff_data_format`, and `parse_records_for_validation` (shared with `mocksmith-cli` `validate`).
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

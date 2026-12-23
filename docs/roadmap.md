@@ -49,21 +49,22 @@
 
 ---
 
-## Phase 3B — Analytics, Parquet & Advanced Synthesis (`v0.4.0`)
+## Phase 3C — Multi-Language Ecosystem & Agent Packaging (`v0.4.0`) *(Done)*
+**Goal:** Native bindings and first-class agent distribution.
+
+- [x] Python wheel via `PyO3` + `maturin` (`abi3-py39`, `.pyi` stubs, native exception hierarchy, GIL release, `pytest` suite)
+- [x] Node.js native package via `NAPI-RS` (auto-generated `index.d.ts`, strict JS ↔ JSON conversion, `BigInt` seeds, `node --test` suite)
+- [x] Official Agent Skill (`skills/mocksmith/SKILL.md`, `REFERENCE.md`, `EXAMPLES.md`)
+
+---
+
+## Phase 3B — Analytics, Parquet & Advanced Synthesis (`v0.5.0`)
 **Goal:** Analytics pipeline support and privacy-hardened synthesis.
 
 - [ ] Feature-gated `parquet` support (Apache Arrow batch streaming)
 - [ ] Distribution-preserving synthesis (empirical quantiles & categorical weights from `InferenceStats`)
 - [ ] Bijective FF1-style format-preserving encryption for fixed-width numeric IDs
-
----
-
-## Phase 3C — Multi-Language Ecosystem & Agent Packaging (`v0.5.0`)
-**Goal:** Native bindings and first-class agent distribution.
-
-- [ ] Python wheel via `PyO3` + `maturin`
-- [ ] Node.js / WASM package via `NAPI-RS`
-- [ ] Official Agent Skill (`SKILL.md`) & optional MCP server
+- [ ] Optional WASM target & stdio MCP server (`mocksmith-mcp`)
 
 ---
 

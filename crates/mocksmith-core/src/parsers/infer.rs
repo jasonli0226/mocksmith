@@ -44,6 +44,7 @@ pub fn infer_from_csv(
             message: "CSV input contains no header columns".to_string(),
         });
     }
+    crate::io::reader::ensure_unique_csv_headers(&headers)?;
 
     let mut accs: IndexMap<String, ColumnAccumulator> = headers
         .iter()
@@ -103,7 +104,8 @@ pub fn infer_from_jsonl(
     options: &InferOptions,
 ) -> Result<(SchemaGraph, DatasetStats)> {
     let mut records = Vec::new();
-    for (line_idx, line) in content.lines().enumerate() {
+    let mut record_index = 0usize;
+    for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -112,13 +114,29 @@ pub fn infer_from_jsonl(
             break;
         }
         let val: Value = serde_json::from_str(trimmed).map_err(|_| MocksmithError::DataParse {
-            record_index: line_idx,
+            record_index,
             message: "invalid JSONL record syntax".to_string(),
         })?;
+        record_index += 1;
         records.push(val);
     }
 
     infer_from_json_records(records.into_iter(), path_label, "jsonl", options)
+}
+
+/// Infer structural [`SchemaGraph`] and empirical [`DatasetStats`] directly from
+/// in-memory JSON object records without re-serializing to text.
+pub fn infer_from_records(
+    records: &[Value],
+    path_label: &str,
+    options: &InferOptions,
+) -> Result<(SchemaGraph, DatasetStats)> {
+    infer_from_json_records(
+        records.iter().take(options.sample_rows).cloned(),
+        path_label,
+        "records",
+        options,
+    )
 }
 
 fn infer_from_json_records<I>(
@@ -275,7 +293,7 @@ impl ColumnAccumulator {
 
     fn observe_csv_cell(&mut self, cell: &str) {
         let trimmed = cell.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        if trimmed.is_empty() {
             self.observe_null();
             return;
         }
@@ -532,5 +550,23 @@ bob@example.com,pro
         let tier_col = stats.columns.iter().find(|c| c.name == "tier").unwrap();
         assert!(email_col.top_values.is_none());
         assert!(tier_col.top_values.is_some());
+    }
+
+    #[test]
+    fn infer_csv_preserves_literal_null_string_and_rejects_duplicate_headers() {
+        let csv_data = "last_name,note\nNull,\nSmith,ok\n";
+        let (_graph, stats) =
+            infer_from_csv(csv_data, "names.csv", &InferOptions::default()).unwrap();
+        let last_name = stats
+            .columns
+            .iter()
+            .find(|c| c.name == "last_name")
+            .unwrap();
+        let note = stats.columns.iter().find(|c| c.name == "note").unwrap();
+        assert_eq!(last_name.null_count, 0);
+        assert_eq!(note.null_count, 1);
+
+        let dup = infer_from_csv("id,id\n1,2\n", "dup.csv", &InferOptions::default()).unwrap_err();
+        assert!(matches!(dup, MocksmithError::DataParse { .. }));
     }
 }

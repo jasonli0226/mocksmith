@@ -26,7 +26,7 @@ pub use generator::{GenerateOptions, Generator, Profile, SeedSource};
 pub use io::{
     MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, RecordReader, RecordWriter,
     SqlInsertWriter, SqlWriterOptions, create_dynamic_writer, create_reader, create_writer,
-    create_writer_with_sql, validate_safe_output_stem,
+    create_writer_with_sql, sniff_data_format, validate_safe_output_stem,
 };
 pub use ir::{
     CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,
@@ -36,7 +36,7 @@ pub use parsers::infer::InferOptions;
 pub use parsers::sql_ddl::{SqlDialect, SqlParseResult};
 pub use parsers::{LoadSchemaOptions, LoadedSchema, SchemaInputFormat};
 pub use stats::{ColumnStats, DatasetStats, GenerationHints, RecommendedAction, ValueCount};
-pub use validate::{Violation, validate_record};
+pub use validate::{Violation, parse_records_for_validation, validate_record};
 
 impl SchemaGraph {
     /// Convenience helper to parse a JSON Schema string directly into a [`SchemaGraph`].
@@ -237,5 +237,65 @@ mod tests {
 
         let bad = serde_json::json!({"u": "not a uri", "h": "-invalid-"});
         assert_eq!(validate_record(&bad, &schema, 2).len(), 2);
+    }
+
+    #[test]
+    fn infer_from_records_and_anonymize_records_round_trip() {
+        let records = vec![
+            serde_json::json!({"id": 1, "email": "alice@example.org", "tier": "pro"}),
+            serde_json::json!({"id": 2, "email": "bob@example.org", "tier": "free"}),
+        ];
+        let (_graph, stats) =
+            parsers::infer::infer_from_records(&records, "users", &InferOptions::default())
+                .unwrap();
+        assert_eq!(stats.rows_scanned, 2);
+        assert!(stats.has_pii());
+
+        let policy = Policy::from_dataset_stats(&[("users".to_string(), &stats)]).unwrap();
+        let (salt, _) = Salt::from_bytes((0u8..32u8).collect(), false).unwrap();
+        let mut anon = Anonymizer::new(policy, Some(salt), AnonymizeOptions::default()).unwrap();
+        let (out, run_stats) = anon.anonymize_records("users", records).unwrap();
+        assert_eq!(run_stats.rows_processed, 2);
+        assert_eq!(run_stats.bytes_written, 0);
+        assert_eq!(out.len(), 2);
+        assert_ne!(out[0]["email"], "alice@example.org");
+        assert_eq!(out[0]["tier"], "pro");
+    }
+
+    #[test]
+    fn infer_from_records_rejects_non_object_without_leaking_values() {
+        let bad = vec![serde_json::json!("SECRET_SCALAR_VALUE")];
+        let err =
+            parsers::infer::infer_from_records(&bad, "bad", &InferOptions::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            MocksmithError::DataParse {
+                record_index: 0,
+                ..
+            }
+        ));
+        assert!(!err.to_string().contains("SECRET_SCALAR_VALUE"));
+    }
+
+    #[test]
+    fn parse_records_for_validation_coerces_typed_csv() {
+        let schema = SchemaGraph::from_json_schema_str(
+            r#"{
+                "type": "object",
+                "required": ["id", "active", "score"],
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "active": { "type": "boolean" },
+                    "score": { "type": "number" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let csv_text = "id,active,score\n42,true,98.5\n";
+        let records =
+            parse_records_for_validation(csv_text, OutputFormat::Csv, schema.root().unwrap())
+                .unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(validate_record(&records[0], &schema, 0).is_empty());
     }
 }

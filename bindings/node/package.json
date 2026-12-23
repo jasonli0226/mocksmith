@@ -1,0 +1,54 @@
+{
+  "name": "mocksmith",
+  "version": "0.4.0",
+  "description": "Schema-driven synthetic data generator, privacy-hygienic dataset inspector, validator, and referentially-consistent anonymizer.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "author": "Jason Li",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jasonli0226/mocksmith.git",
+    "directory": "bindings/node"
+  },
+  "keywords": [
+    "mock-data",
+    "synthetic-data",
+    "anonymizer",
+    "json-schema",
+    "openapi",
+    "sql",
+    "pii",
+    "napi-rs"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "*.node",
+    "README.md"
+  ],
+  "napi": {
+    "name": "mocksmith",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "napi build --platform --release",
+    "build:debug": "napi build --platform",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.4"
+  }
+}

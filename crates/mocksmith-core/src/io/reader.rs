@@ -1,10 +1,71 @@
+use std::collections::HashSet;
 use std::io::{BufRead, Read};
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::error::{MocksmithError, Result};
 use crate::io::OutputFormat;
+
+/// Validate that CSV headers contain no duplicate column names so columns
+/// never silently collapse during inspection, validation, or anonymization.
+pub(crate) fn ensure_unique_csv_headers(headers: &[String]) -> Result<()> {
+    let mut seen = HashSet::with_capacity(headers.len());
+    for header in headers {
+        if !seen.insert(header.as_str()) {
+            return Err(MocksmithError::DataParse {
+                record_index: 0,
+                message: format!("duplicate CSV header column '{header}'"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Sniff a dataset's serialization format (`Csv`, `Json`, or `Jsonl`) from an
+/// optional file path extension and text content.
+///
+/// Unlike [`crate::parsers::SchemaInputFormat::resolve`], this never returns
+/// `OutputFormat::Sql` and never misclassifies JSON data objects containing
+/// schema-like keys (such as `"properties"`) as schema definitions.
+pub fn sniff_data_format(content: &str, path: Option<&Path>) -> OutputFormat {
+    if let Some(p) = path {
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            match ext.to_ascii_lowercase().as_str() {
+                "csv" => return OutputFormat::Csv,
+                "jsonl" | "ndjson" => return OutputFormat::Jsonl,
+                "json" => return OutputFormat::Json,
+                _ => {}
+            }
+        }
+    }
+
+    let trimmed = content.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('[') {
+        OutputFormat::Json
+    } else if trimmed.starts_with('{') {
+        let lines: Vec<&str> = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(3)
+            .collect();
+        let is_multi_line_jsonl =
+            lines.len() >= 2 && lines.iter().all(|l| l.starts_with('{') && l.ends_with('}'));
+        let is_single_line_jsonl = lines.len() == 1
+            && lines[0].starts_with('{')
+            && lines[0].ends_with('}')
+            && content.contains('\n');
+        if is_multi_line_jsonl || is_single_line_jsonl {
+            OutputFormat::Jsonl
+        } else {
+            OutputFormat::Json
+        }
+    } else {
+        OutputFormat::Csv
+    }
+}
 
 /// Streaming record reader over CSV, JSONL, or JSON arrays of objects.
 pub trait RecordReader {
@@ -69,6 +130,7 @@ impl<R: Read> CsvRecordReader<R> {
             .iter()
             .map(ToString::to_string)
             .collect();
+        ensure_unique_csv_headers(&headers)?;
         Ok(Self {
             headers,
             reader: csv_reader,
@@ -402,5 +464,43 @@ mod tests {
             let msg = err.to_string();
             assert!(!msg.contains("SENSITIVE"), "leaked value in {label}: {msg}");
         }
+    }
+
+    #[test]
+    fn sniff_data_format_distinguishes_csv_json_and_jsonl() {
+        assert_eq!(
+            sniff_data_format("id,email\n1,a@example.com\n", None),
+            OutputFormat::Csv
+        );
+        assert_eq!(
+            sniff_data_format(r#"[{"id": 1}]"#, None),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            sniff_data_format(r#"{"properties": {"a": 1}}"#, None),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            sniff_data_format("{\"id\":1}\n{\"id\":2}\n", None),
+            OutputFormat::Jsonl
+        );
+        assert_eq!(sniff_data_format("{\"id\":1}\n", None), OutputFormat::Jsonl);
+        assert_eq!(
+            sniff_data_format("{\n  \"id\": 1\n}\n", None),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            sniff_data_format("anything", Some(Path::new("records.ndjson"))),
+            OutputFormat::Jsonl
+        );
+    }
+
+    #[test]
+    fn csv_reader_rejects_duplicate_headers() {
+        let err = CsvRecordReader::new(Cursor::new(b"id,email,id\n1,a@example.com,2\n"))
+            .err()
+            .expect("duplicate header error");
+        assert!(matches!(err, MocksmithError::DataParse { .. }));
+        assert!(err.to_string().contains("duplicate CSV header"));
     }
 }
