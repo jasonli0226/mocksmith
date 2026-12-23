@@ -146,12 +146,19 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     };
     let mut record_writer = create_writer(writer, output_format, &model, profile, args.max_bytes)?;
 
+    const MAX_SAMPLE_VIOLATIONS: usize = 20;
     let mut violation_count = 0usize;
+    let mut sample_violations = Vec::new();
     for idx in 0..rows_to_emit {
         let record = generator.next_record()?;
         if args.validate {
             let viols = validate_record(&record, &schema, idx);
             violation_count += viols.len();
+            for v in viols {
+                if sample_violations.len() < MAX_SAMPLE_VIOLATIONS {
+                    sample_violations.push(v);
+                }
+            }
         }
         record_writer.write_record(&record)?;
     }
@@ -160,7 +167,7 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let mut warnings = Vec::new();
-    if seed_was_default && args.report == ReportFormat::Text {
+    if seed_was_default {
         warnings.push("using default --seed 42; pass --seed explicitly for clarity".to_string());
     }
 
@@ -169,6 +176,23 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     } else {
         "ok"
     };
+
+    if args.validate
+        && violation_count > 0
+        && args.report == ReportFormat::None
+        && args.report_file.is_none()
+    {
+        eprintln!(
+            "validation failed: {violation_count} violation(s) (showing first {}):",
+            sample_violations.len()
+        );
+        for v in &sample_violations {
+            eprintln!(
+                "  record {} [{}] ({}): {}",
+                v.record_index, v.pointer, v.rule, v.message
+            );
+        }
+    }
 
     let report = CommandReport {
         report_version: "1",
@@ -189,6 +213,7 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
         validation: Some(ValidationSummary {
             enabled: args.validate,
             violations: violation_count,
+            sample_violations,
         }),
         warnings,
     };

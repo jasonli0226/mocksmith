@@ -446,8 +446,8 @@ fn check_string_constraints(
             "date-time" => s.parse::<jiff::Timestamp>().is_ok(),
             "ipv4" => s.parse::<Ipv4Addr>().is_ok(),
             "ipv6" => s.parse::<Ipv6Addr>().is_ok(),
-            "uri" | "url" | "iri" => s.starts_with("http://") || s.starts_with("https://"),
-            "hostname" | "idn-hostname" => !s.is_empty() && !s.contains(' ') && s.contains('.'),
+            "uri" | "url" | "iri" => is_valid_uri(s),
+            "hostname" | "idn-hostname" => is_valid_hostname(s),
             _ => true,
         };
         if !ok {
@@ -459,6 +459,41 @@ fn check_string_constraints(
             });
         }
     }
+}
+
+fn is_valid_uri(s: &str) -> bool {
+    if s.is_empty() || s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((scheme, rest)) = s.split_once(':') else {
+        return false;
+    };
+    if scheme.is_empty() || rest.is_empty() {
+        return false;
+    }
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn is_valid_hostname(s: &str) -> bool {
+    if s.is_empty() || s.len() > 253 {
+        return false;
+    }
+    let trimmed = s.strip_suffix('.').unwrap_or(s);
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
 }
 
 fn type_err(pointer: String, expected: &str) -> Violation {

@@ -47,6 +47,7 @@ const SUPPORTED_KEYWORDS: &[&str] = &[
     "allOf",
     "oneOf",
     "anyOf",
+    "x-mocksmith-unique",
 ];
 
 /// Parse a JSON Schema string into a structural [`SchemaGraph`].
@@ -575,6 +576,13 @@ fn parse_constraints(obj: &Map<String, Value>, pointer: &str) -> Result<Constrai
         c.format = Some(fmt.to_string());
     }
 
+    if let Some(v) = obj.get("x-mocksmith-unique") {
+        c.unique = v.as_bool().ok_or_else(|| MocksmithError::SchemaParse {
+            pointer: join_pointer(pointer, "x-mocksmith-unique"),
+            message: "x-mocksmith-unique must be a boolean".to_string(),
+        })?;
+    }
+
     Ok(c)
 }
 
@@ -695,5 +703,62 @@ mod tests {
         }"##;
         let err = parse_json_schema_str(schema).unwrap_err();
         assert!(matches!(err, MocksmithError::InvalidRegex { .. }));
+    }
+
+    #[test]
+    fn merges_all_of_object_schemas() {
+        let schema = r##"{
+            "type": "object",
+            "allOf": [
+                {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": { "id": { "type": "string", "format": "uuid" } }
+                },
+                {
+                    "type": "object",
+                    "required": ["email"],
+                    "properties": { "email": { "type": "string", "format": "email" } }
+                }
+            ]
+        }"##;
+        let graph = parse_json_schema_str(schema).unwrap();
+        let root = graph.root().unwrap();
+        assert!(root.fields.contains_key("id"));
+        assert!(root.fields.contains_key("email"));
+        assert!(root.is_required("id"));
+        assert!(root.is_required("email"));
+    }
+
+    #[test]
+    fn detects_cyclic_ref() {
+        let schema = r##"{
+            "type": "object",
+            "$defs": {
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "next": { "$ref": "#/$defs/Node" }
+                    }
+                }
+            },
+            "properties": {
+                "head": { "$ref": "#/$defs/Node" }
+            }
+        }"##;
+        let err = parse_json_schema_str(schema).unwrap_err();
+        assert!(matches!(err, MocksmithError::CyclicRef { .. }));
+    }
+
+    #[test]
+    fn rejects_unresolved_local_ref() {
+        let schema = r##"{
+            "type": "object",
+            "properties": {
+                "missing": { "$ref": "#/$defs/DoesNotExist" }
+            }
+        }"##;
+        let err = parse_json_schema_str(schema).unwrap_err();
+        assert!(matches!(err, MocksmithError::UnresolvedRef { .. }));
     }
 }

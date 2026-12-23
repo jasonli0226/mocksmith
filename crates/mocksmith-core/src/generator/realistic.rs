@@ -94,17 +94,39 @@ fn generate_integer(rng: &mut MockRng, c: &Constraints) -> Value {
     let (low, high) = c.effective_int_bounds();
     let mut val = rng.range_i64(low, high);
     if let Some(mult) = c.multiple_of {
-        let step = mult.round() as i64;
-        if step > 0 {
-            let aligned = (val / step) * step;
-            val = if aligned < low {
-                aligned.saturating_add(step).min(high)
-            } else {
-                aligned
-            };
+        if mult > 0.0 && mult.is_finite() {
+            val = align_int_to_multiple(val, low, high, mult);
         }
     }
     Value::Number(Number::from(val))
+}
+
+/// Align an integer to an exact multiple of `mult` (including fractional multiples
+/// such as `2.5`, whose integer multiples are multiples of `5`).
+pub(crate) fn align_int_to_multiple(val: i64, low: i64, high: i64, mult: f64) -> i64 {
+    // Find smallest positive integer step that is an exact multiple of `mult`.
+    let step: i64 = if (mult.fract()).abs() < 1e-9 {
+        (mult.round() as i64).max(1)
+    } else {
+        (1..=10_000i64)
+            .find(|&k| {
+                let candidate = k as f64 * mult;
+                (candidate - candidate.round()).abs() < 1e-9 && candidate.round() >= 1.0
+            })
+            .map(|k| (k as f64 * mult).round() as i64)
+            .unwrap_or_else(|| (mult.round() as i64).max(1))
+    };
+
+    let aligned = (val / step) * step;
+    if aligned < low {
+        let bumped = aligned.saturating_add(step);
+        if bumped <= high { bumped } else { aligned }
+    } else if aligned > high {
+        let lowered = aligned.saturating_sub(step);
+        if lowered >= low { lowered } else { aligned }
+    } else {
+        aligned
+    }
 }
 
 fn generate_float(rng: &mut MockRng, c: &Constraints) -> Value {

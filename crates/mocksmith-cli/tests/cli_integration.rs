@@ -233,3 +233,57 @@ fn generate_max_rows_guard_exits_2() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn generate_max_bytes_guard_exits_2_for_all_formats() {
+    let mut schema_file = NamedTempFile::new().unwrap();
+    schema_file.write_all(USER_SCHEMA.as_bytes()).unwrap();
+
+    for fmt in ["json", "jsonl", "csv"] {
+        let out = mocksmith_bin()
+            .args([
+                "generate",
+                "--schema",
+                schema_file.path().to_str().unwrap(),
+                "--rows",
+                "20",
+                "--format",
+                fmt,
+                "--max-bytes",
+                "64",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for --format {fmt} exceeding --max-bytes"
+        );
+    }
+}
+
+#[test]
+fn default_seed_warning_is_included_in_json_report() {
+    let mut schema_file = NamedTempFile::new().unwrap();
+    schema_file.write_all(USER_SCHEMA.as_bytes()).unwrap();
+
+    let out = mocksmith_bin()
+        .args([
+            "generate",
+            "--schema",
+            schema_file.path().to_str().unwrap(),
+            "--rows",
+            "2",
+            "--report",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(report["resolved_options"]["seed_was_default"], true);
+    assert!(
+        !report["warnings"].as_array().unwrap().is_empty(),
+        "expected default seed warning in json report"
+    );
+}

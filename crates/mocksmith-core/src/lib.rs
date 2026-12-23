@@ -150,4 +150,66 @@ mod tests {
         .unwrap();
         assert_eq!(g1.take_records(10).unwrap(), g2.take_records(10).unwrap());
     }
+
+    #[test]
+    fn integer_fractional_multiple_of_passes_validator() {
+        let schema_str = r#"{
+            "type": "object",
+            "required": ["qty"],
+            "properties": {
+                "qty": { "type": "integer", "minimum": 0, "maximum": 100, "multipleOf": 2.5 }
+            }
+        }"#;
+        let schema = SchemaGraph::from_json_schema_str(schema_str).unwrap();
+        for profile in [Profile::Realistic, Profile::EdgeCases, Profile::Minimal] {
+            let mut generator = Generator::new(
+                schema.clone(),
+                GenerateOptions::default()
+                    .seed_source(SeedSource::Seeded(99))
+                    .profile(profile),
+            )
+            .unwrap();
+            for (idx, rec) in generator.take_records(20).unwrap().iter().enumerate() {
+                let viols = validate_record(rec, &schema, idx);
+                assert!(viols.is_empty(), "profile {profile:?} failed: {viols:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sequential_unique_enforces_uniqueness_and_errors_when_domain_exhausted() {
+        let schema_str = r#"{
+            "type": "object",
+            "required": ["flag"],
+            "properties": {
+                "flag": { "type": "boolean", "x-mocksmith-unique": true }
+            }
+        }"#;
+        let schema = SchemaGraph::from_json_schema_str(schema_str).unwrap();
+        let mut generator = Generator::new(schema, GenerateOptions::default()).unwrap();
+        let first_two = generator.take_records(2).unwrap();
+        assert_ne!(first_two[0]["flag"], first_two[1]["flag"]);
+        let third = generator.next_record();
+        assert!(matches!(third, Err(MocksmithError::Generation(_))));
+    }
+
+    #[test]
+    fn uri_and_hostname_formats_accept_valid_rfc_values() {
+        let schema_str = r#"{
+            "type": "object",
+            "required": ["u", "h"],
+            "properties": {
+                "u": { "type": "string", "format": "uri" },
+                "h": { "type": "string", "format": "hostname" }
+            }
+        }"#;
+        let schema = SchemaGraph::from_json_schema_str(schema_str).unwrap();
+        let ok1 = serde_json::json!({"u": "ftp://files.example.org/pub", "h": "localhost"});
+        let ok2 = serde_json::json!({"u": "urn:isbn:0451450523", "h": "api-1.example.com"});
+        assert!(validate_record(&ok1, &schema, 0).is_empty());
+        assert!(validate_record(&ok2, &schema, 1).is_empty());
+
+        let bad = serde_json::json!({"u": "not a uri", "h": "-invalid-"});
+        assert_eq!(validate_record(&bad, &schema, 2).len(), 2);
+    }
 }

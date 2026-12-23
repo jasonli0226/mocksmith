@@ -2,10 +2,17 @@ use std::io::Write;
 
 use serde_json::Value;
 
-use crate::error::Result;
+use crate::error::{MocksmithError, Result};
 use crate::generator::Profile;
-use crate::io::{LimitedWriter, RecordWriter};
+use crate::io::{LimitedWriter, RecordWriter, map_limit_err};
 use crate::ir::ModelSchema;
+
+fn map_csv_err(err: csv::Error) -> MocksmithError {
+    match err.into_kind() {
+        csv::ErrorKind::Io(io_err) => map_limit_err(io_err),
+        other => MocksmithError::Io(std::io::Error::other(format!("CSV write error: {other:?}"))),
+    }
+}
 
 /// Streaming CSV writer with deterministic schema-ordered headers.
 ///
@@ -36,7 +43,7 @@ impl<W: Write> CsvRecordWriter<W> {
         };
 
         let mut writer = csv::Writer::from_writer(out);
-        writer.write_record(&headers)?;
+        writer.write_record(&headers).map_err(map_csv_err)?;
         Ok(Self { writer, headers })
     }
 }
@@ -57,16 +64,16 @@ impl<W: Write> RecordWriter for CsvRecordWriter<W> {
             };
             row.push(cell);
         }
-        self.writer.write_record(&row)?;
+        self.writer.write_record(&row).map_err(map_csv_err)?;
         Ok(())
     }
 
     fn finish(mut self: Box<Self>) -> Result<u64> {
-        self.writer.flush()?;
+        self.writer.flush().map_err(map_limit_err)?;
         let limited = self
             .writer
             .into_inner()
-            .map_err(|e| crate::error::MocksmithError::Io(e.into_error()))?;
+            .map_err(|e| map_limit_err(e.into_error()))?;
         Ok(limited.bytes_written())
     }
 }

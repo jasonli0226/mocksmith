@@ -130,7 +130,7 @@ pub fn run(args: InspectArgs) -> std::result::Result<ExitStatus, MocksmithError>
             ));
             for col in &f.columns {
                 let pii_str = match col.detected_pii {
-                    Some(k) => format!("{k:?} ({:.0}%)", col.confidence * 100.0),
+                    Some(k) => format!("{} ({:.0}%)", k.as_str(), col.confidence * 100.0),
                     None => "none".to_string(),
                 };
                 buf.push_str(&format!(

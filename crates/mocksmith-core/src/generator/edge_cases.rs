@@ -116,18 +116,10 @@ fn int_edge_candidates(c: &Constraints) -> Vec<Value> {
         vals.push(1);
     }
     if let Some(mult) = c.multiple_of {
-        let step = mult.round() as i64;
-        if step > 0 {
+        if mult > 0.0 && mult.is_finite() {
             vals = vals
                 .into_iter()
-                .map(|v| {
-                    let aligned = (v / step) * step;
-                    if aligned < low {
-                        aligned.saturating_add(step).min(high)
-                    } else {
-                        aligned
-                    }
-                })
+                .map(|v| crate::generator::realistic::align_int_to_multiple(v, low, high, mult))
                 .collect();
         }
     }

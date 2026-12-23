@@ -440,6 +440,17 @@ impl ColumnAccumulator {
         };
 
         let nullable = self.null_count > 0;
+        if !nullable
+            && self.non_null_count >= 2
+            && !self.cardinality_overflowed
+            && distinct_count == self.non_null_count
+            && matches!(
+                detected_pii,
+                Some(SemanticKind::Uuid | SemanticKind::Identifier | SemanticKind::Email)
+            )
+        {
+            constraints.unique = true;
+        }
         let field = FieldSchema {
             ty,
             nullable,

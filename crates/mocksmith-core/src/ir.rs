@@ -210,6 +210,35 @@ impl SemanticKind {
     pub fn is_pii(self) -> bool {
         !matches!(self.default_pii_class(), PiiClass::None)
     }
+
+    /// Stable snake_case name matching JSON serialization (for human & machine output).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::FullName => "full_name",
+            Self::FirstName => "first_name",
+            Self::LastName => "last_name",
+            Self::Username => "username",
+            Self::Phone => "phone",
+            Self::Uuid => "uuid",
+            Self::IpV4 => "ip_v4",
+            Self::IpV6 => "ip_v6",
+            Self::Url => "url",
+            Self::Hostname => "hostname",
+            Self::Company => "company",
+            Self::City => "city",
+            Self::Country => "country",
+            Self::PostalCode => "postal_code",
+            Self::StreetAddress => "street_address",
+            Self::Date => "date",
+            Self::DateTime => "date_time",
+            Self::CreditCard => "credit_card",
+            Self::Ssn => "ssn",
+            Self::SecretToken => "secret_token",
+            Self::Currency => "currency",
+            Self::Identifier => "identifier",
+        }
+    }
 }
 
 /// Privacy classification of a field.

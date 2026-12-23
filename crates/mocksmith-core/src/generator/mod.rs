@@ -223,9 +223,21 @@ impl Generator {
                     }
                     attempts += 1;
                     if attempts > 32 {
-                        val = disambiguate_unique(val, seen.len());
-                        let key2 = serde_json::to_string(&val).unwrap_or_default();
-                        seen.insert(key2);
+                        let mut resolved = false;
+                        for offset in 0..1024usize {
+                            let candidate = disambiguate_unique(&val, seen.len() + offset);
+                            let key2 = serde_json::to_string(&candidate).unwrap_or_default();
+                            if seen.insert(key2) {
+                                val = candidate;
+                                resolved = true;
+                                break;
+                            }
+                        }
+                        if !resolved {
+                            return Err(crate::error::MocksmithError::Generation(format!(
+                                "could not satisfy unique constraint for field '{name}' after exhausting domain"
+                            )));
+                        }
                         break;
                     }
                     val = realistic::generate_field(&mut self.rng, field, is_required, null_ratio)?;
@@ -239,17 +251,17 @@ impl Generator {
     }
 }
 
-fn disambiguate_unique(val: Value, seq: usize) -> Value {
+fn disambiguate_unique(val: &Value, seq: usize) -> Value {
     match val {
         Value::String(s) => Value::String(format!("{s}_{seq}")),
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Value::Number(serde_json::Number::from(i.saturating_add(seq as i64)))
             } else {
-                Value::Number(n)
+                Value::Number(n.clone())
             }
         }
-        other => other,
+        other => other.clone(),
     }
 }
 

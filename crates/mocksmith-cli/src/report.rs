@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use mocksmith_core::Result;
+use mocksmith_core::{Result, Violation};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum ReportFormat {
@@ -38,6 +38,8 @@ pub struct ReportMetrics {
 pub struct ValidationSummary {
     pub enabled: bool,
     pub violations: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_violations: Vec<Violation>,
 }
 
 impl CommandReport {
