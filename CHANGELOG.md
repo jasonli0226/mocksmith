@@ -2,6 +2,24 @@
 
 All notable changes to `mocksmith` are documented in this file.
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **OpenAPI 3.0 / 3.1 Schema Parser (`mocksmith_core::parsers::openapi` & `--component`)**:
+  - Supports OpenAPI 3.0.x and 3.1.x in JSON and YAML with `#/components/schemas/<NAME>` selection (`--component`), local `$ref` resolution against the full document root, `$ref` annotation/nullability siblings, OpenAPI 3.0 `nullable: true` & Draft-4 boolean `exclusiveMinimum`/`exclusiveMaximum`, `int32`/`password`/`byte` formats, and YAML JSON Schema auto-fallback.
+  - Integrated into both `mocksmith generate` and `mocksmith validate`.
+- **SQL DDL Parser (`mocksmith_core::parsers::sql_ddl` & `--schema-type sql`)**:
+  - Multi-dialect SQL DDL parsing (`generic`, `postgres`, `mysql`, `sqlite`) supporting `CREATE TABLE`, `ALTER TABLE ... ADD CONSTRAINT`, Postgres `CREATE TYPE ... AS ENUM`, inline MySQL `ENUM`, single & composite `PRIMARY KEY`/`UNIQUE`/`FOREIGN KEY`, `SERIAL`/`IDENTITY`/`AUTOINCREMENT`, `DECIMAL(p, s)` precision/scale bounds, and deterministic `CHECK` extraction (`>=`, `>`, `<=`, `<`, `BETWEEN`, `IN`) with non-fatal warnings for complex `CHECK` expressions and `UNSIGNED BIGINT` clamping.
+- **Streaming Topological Relational Generator (`mocksmith_core::generator::relational`)**:
+  - Deterministic Kahn's algorithm (`SchemaGraph::topological_order`) with bounded key-pool streaming (`stream_relational`), per-table SHA-256 seed derivation, single & composite FK integrity (full-tuple nullability), self-referential FKs, 1-to-1 unique FKs without replacement, join-table composite PK/UNIQUE resolution, and inline `--validate` checking structural + PK/UNIQUE + FK referential integrity.
+- **SQL `INSERT` Writer & Multi-Table CLI Routing (`mocksmith_core::io::sql`)**:
+  - Streaming `--format sql` writer with `--sql-dialect`, `--sql-batch-size`, dialect-aware identifier quoting and literal escaping (rejecting embedded NUL bytes).
+  - Multi-table CLI modes: `--format sql` (single topologically ordered script), `--format json` (streamed grouped JSON object), `--out-dir <DIR>` (atomic per-table files across all formats with Windows/POSIX safe filename validation), `--table <NAME>`, and repeatable `--table-rows TABLE=N`.
+
+### Changed
+- **Breaking (pre-1.0 IR):** `Relation` fields renamed from `from_field`/`to_field` (`String`) to `from_fields`/`to_fields` (`Vec<String>`) to support composite foreign keys (with `Relation::single` and checked `Relation::composite` constructors).
+- `FieldSchema.default_value` is now honored under `Profile::Minimal` when valid against field constraints, and `disambiguate_unique` respects `max_len` constraints.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
