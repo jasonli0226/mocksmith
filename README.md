@@ -3,12 +3,43 @@
 **Schema-driven synthetic data generator & referentially-consistent dataset anonymizer in Rust — built for applications, CLIs, and AI agents.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Status: v0.4.0](https://img.shields.io/badge/status-v0.4.0%20phase%203c-brightgreen.svg)](docs/roadmap.md)
+[![Version: v0.4.0](https://img.shields.io/badge/version-v0.4.0-brightgreen.svg)](CHANGELOG.md)
+[![CI](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml/badge.svg)](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml)
 
-`mocksmith` is a zero-dependency Rust library and standalone CLI that solves two related problems with one unified schema engine:
+`mocksmith` is a pure-Rust library, standalone CLI, and native Python/Node.js toolkit that solves two related problems with one unified schema engine:
 
-1. **Generate realistic, schema-compliant mock data** from JSON Schema, OpenAPI 3.x, SQL DDL, or inferred sample files — deterministically, in milliseconds, with an `--edge-cases` profile for boundary testing.
-2. **Inspect and anonymize real datasets** (CSV, JSON/JSONL, SQL dumps, Parquet) into safer, realistic synthetic mirrors **without breaking formats or cross-file joins**, using keyed HMAC-seeded pseudonymization.
+1. **Generate realistic, schema-compliant mock data** from JSON Schema, OpenAPI 3.0/3.1 (JSON/YAML), SQL DDL (Generic/PostgreSQL/MySQL/SQLite), or inferred sample files — deterministically, in milliseconds, with an `--profile edge-cases` suite for boundary testing.
+2. **Inspect and anonymize real datasets** (CSV, JSON, JSONL; Parquet planned) into safer, realistic synthetic mirrors **without breaking formats or cross-file joins**, using keyed HMAC-SHA256 pseudonymization.
+
+---
+
+## Installation
+
+### CLI (from source, Rust 1.85+)
+```bash
+git clone https://github.com/jasonli0226/mocksmith.git
+cd mocksmith
+cargo install --path crates/mocksmith-cli
+mocksmith --help
+```
+
+### Python (`bindings/python`, Python 3.9+, `maturin`)
+```bash
+cd bindings/python
+python3 -m venv .venv && source .venv/bin/activate
+pip install maturin
+maturin develop --release
+```
+
+### Node.js (`bindings/node`, Node.js 18+)
+```bash
+cd bindings/node
+npm ci
+npm run build
+```
+
+### AI Agent Skill
+Copy or symlink [`skills/mocksmith/`](skills/mocksmith/SKILL.md) into your agent's skills directory (for example `~/.agents/skills/mocksmith/`).
 
 ---
 
@@ -165,12 +196,9 @@ const safeOrders = anon.anonymizeRecords('orders', ordersRows).records
 * [CLI Specification](docs/cli-spec.md) — Commands, flags, exit codes, versioned JSON reports, and `policy.toml` specification.
 * [AI Agent Integration Guide](docs/ai-agent-integration.md) — Token-efficient workflows, honest privacy guardrails, and agent ergonomics.
 * [Official Agent Skill](skills/mocksmith/SKILL.md) — Concise `agentskills.io`-formatted skill (`SKILL.md`, `REFERENCE.md`, `EXAMPLES.md`) for coding and data agents.
-* [Phase 1 Technical Spec](docs/phase1-spec.md) — Detailed `v0.1.0` crate design, supported JSON Schema kernel, and verification plan.
-* [Phase 2 Technical Spec](docs/phase2-spec.md) — Detailed `v0.2.0` dataset anonymizer, fail-closed TOML policy engine, salted collision guard, and streaming/Rayon design.
-* [Phase 3A Technical Spec](docs/phase3a-spec.md) — Detailed `v0.3.0` SQL DDL parser, streaming topological FK generator, SQL `INSERT` writer, and OpenAPI 3.0/3.1 parser.
-* [Phase 3C Technical Spec](docs/phase3c-spec.md) — Detailed `v0.4.0` Python (`PyO3`), Node.js (`NAPI-RS`), and Agent Skill packaging spec.
 * [Changelog](CHANGELOG.md) — Release history and behavior-change notes.
-* [Roadmap](docs/roadmap.md) — Phased delivery milestones and non-goals.
+* [Roadmap](docs/roadmap.md) — Delivery milestones and non-goals.
+* [Contributing](CONTRIBUTING.md) & [Security Policy](SECURITY.md).
 
 ---
 

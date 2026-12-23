@@ -49,7 +49,7 @@ Exits with code `4` and reports the exact file and column name (without echoing 
 
 ---
 
-### Workflow 3: Local Dataset Sanitization Before Agent Debugging *(Phase 2)*
+### Workflow 3: Local Dataset Sanitization Before Agent Debugging
 ```bash
 # 1. Inspect structure & detected PII (zero raw values exposed)
 mocksmith inspect prod_users.csv prod_orders.jsonl --emit-policy policy.toml --json

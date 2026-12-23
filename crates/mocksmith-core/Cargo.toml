@@ -1,12 +1,15 @@
 [package]
 name = "mocksmith-core"
-description = "Schema-driven synthetic data generator, inspector, and validator engine."
+description = "Schema-driven synthetic data generator, privacy-hygienic dataset inspector, validator, and referentially-consistent anonymizer."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "../../README.md"
+keywords = ["mock-data", "synthetic-data", "anonymizer", "json-schema", "pii"]
+categories = ["development-tools::testing", "encoding", "parser-implementations"]
 
 [dependencies]
 csv.workspace = true
