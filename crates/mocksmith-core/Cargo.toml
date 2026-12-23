@@ -1,0 +1,21 @@
+[package]
+name = "mocksmith-core"
+description = "Schema-driven synthetic data generator, inspector, and validator engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+csv.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

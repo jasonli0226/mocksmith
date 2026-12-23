@@ -10,20 +10,20 @@
 
 ---
 
-## Phase 1 — MVP: Schema-Driven Generator, Inspector & Validator (`v0.1.0`) *(In Progress)*
+## Phase 1 — MVP: Schema-Driven Generator, Inspector & Validator (`v0.1.0`) *(Done)*
 **Goal:** Lean, thoroughly tested Rust core crate + CLI binary supporting JSON Schema and CSV/JSON/JSONL sample inference.
 
-- [ ] Cargo workspace (`crates/mocksmith-core`, `crates/mocksmith-cli`, Rust edition 2024)
-- [ ] Purely structural Unified Schema IR (`SchemaGraph`, `ModelSchema`, `FieldSchema`, `OneOf` vs `AnyOf`, cached compiled `Regex`) + separate `InferenceStats`
-- [ ] `SeedSource` abstraction (`Seeded(u64)` + `Keyed([u8; 32])` reserved for Phase 2)
-- [ ] Parsers:
-  - [ ] JSON Schema Draft 7 / 2020-12 core subset + local `$ref` with cycle guard + hard-error (exit `3`) on unsupported keywords
-  - [ ] Sample inference from CSV, JSON array, and JSONL (dropping raw values immediately after stat aggregation)
-- [ ] Generation engine: curated built-in dictionaries, `jiff` date/DST support, sequential `unique` enforcement, `realistic` / `edge-cases` / `minimal` profiles
-- [ ] Built-in Schema IR validator (scrubbed violation messages, exit code `5`)
-- [ ] Streaming writers: JSON, JSONL, CSV (schema-ordered headers, compact JSON serialization for nested fields)
-- [ ] CLI commands: `generate`, `inspect` (with `--fail-on-pii` exit `4` and `--show-top-values` opt-in), `validate`, plus versioned `--report json` on `stderr`
-- [ ] Comprehensive unit + CLI integration test suite, `cargo fmt`, zero-warning `clippy`
+- [x] Cargo workspace (`crates/mocksmith-core`, `crates/mocksmith-cli`, Rust edition 2024)
+- [x] Purely structural Unified Schema IR (`SchemaGraph`, `ModelSchema`, `FieldSchema`, `OneOf` vs `AnyOf`, cached compiled `Regex`) + separate `InferenceStats`
+- [x] `SeedSource` abstraction (`Seeded(u64)` + `Keyed([u8; 32])` reserved for Phase 2)
+- [x] Parsers:
+  - [x] JSON Schema Draft 7 / 2020-12 core subset + local `$ref` with cycle guard + hard-error (exit `3`) on unsupported keywords
+  - [x] Sample inference from CSV, JSON array, and JSONL (dropping raw values immediately after stat aggregation)
+- [x] Generation engine: curated built-in dictionaries, `jiff` date/DST support, sequential `unique` enforcement, `realistic` / `edge-cases` / `minimal` profiles
+- [x] Built-in Schema IR validator (scrubbed violation messages, exit code `5`)
+- [x] Streaming writers: JSON, JSONL, CSV (schema-ordered headers, compact JSON serialization for nested fields)
+- [x] CLI commands: `generate`, `inspect` (with `--fail-on-pii` exit `4` and `--show-top-values` opt-in), `validate`, plus versioned `--report json` on `stderr`
+- [x] Comprehensive unit + CLI integration test suite, `cargo fmt`, zero-warning `clippy`
 
 ---
 

@@ -1,0 +1,72 @@
+use std::io::Write;
+
+use serde_json::Value;
+
+use crate::error::Result;
+use crate::generator::Profile;
+use crate::io::{LimitedWriter, RecordWriter};
+use crate::ir::ModelSchema;
+
+/// Streaming CSV writer with deterministic schema-ordered headers.
+///
+/// * Under [`Profile::Minimal`], the header contains only `required` fields
+///   (falling back to all fields if `required` is empty) so every row has an
+///   identical column set.
+/// * Nested objects and arrays are serialized as compact JSON strings.
+pub struct CsvRecordWriter<W: Write> {
+    writer: csv::Writer<LimitedWriter<W>>,
+    headers: Vec<String>,
+}
+
+impl<W: Write> CsvRecordWriter<W> {
+    pub(crate) fn new(
+        out: LimitedWriter<W>,
+        model: &ModelSchema,
+        profile: Profile,
+    ) -> Result<Self> {
+        let headers: Vec<String> = if profile == Profile::Minimal && !model.required.is_empty() {
+            model
+                .fields
+                .keys()
+                .filter(|k| model.is_required(k))
+                .cloned()
+                .collect()
+        } else {
+            model.fields.keys().cloned().collect()
+        };
+
+        let mut writer = csv::Writer::from_writer(out);
+        writer.write_record(&headers)?;
+        Ok(Self { writer, headers })
+    }
+}
+
+impl<W: Write> RecordWriter for CsvRecordWriter<W> {
+    fn write_record(&mut self, record: &Value) -> Result<()> {
+        let obj = record.as_object();
+        let mut row = Vec::with_capacity(self.headers.len());
+        for col in &self.headers {
+            let cell = match obj.and_then(|m| m.get(col)) {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Bool(b)) => b.to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                Some(nested @ (Value::Array(_) | Value::Object(_))) => {
+                    serde_json::to_string(nested)?
+                }
+            };
+            row.push(cell);
+        }
+        self.writer.write_record(&row)?;
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<u64> {
+        self.writer.flush()?;
+        let limited = self
+            .writer
+            .into_inner()
+            .map_err(|e| crate::error::MocksmithError::Io(e.into_error()))?;
+        Ok(limited.bytes_written())
+    }
+}

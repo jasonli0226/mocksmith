@@ -31,7 +31,7 @@ mocksmith/
 │   │       │   ├── mod.rs            # SchemaInputFormat auto-detection & dispatch
 │   │       │   ├── json_schema.rs    # Explicit JSON Schema kernel + local $ref + hard errors on unsupported keywords
 │   │       │   └── infer.rs          # CSV, JSON array & JSONL inference (drops raw samples after stats)
-│   │       ├── gen/
+│   │       ├── generator/
 │   │       │   ├── mod.rs            # SeedSource, Generator, GenerateOptions, Profile
 │   │       │   ├── data.rs           # Curated static dictionaries
 │   │       │   ├── realistic.rs      # Seeded realistic generator (jiff dates, regex-aware, sequential unique)
