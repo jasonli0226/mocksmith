@@ -464,4 +464,144 @@ fn salt_guards_dry_run_auto_and_cli_safety_checks() {
         .output()
         .unwrap();
     assert_eq!(max_b.status.code(), Some(2));
+
+    // 11. Double-stdin exits 2
+    let dbl_stdin = mocksmith_bin()
+        .args(["anonymize", "-", "-", "--auto"])
+        .output()
+        .unwrap();
+    assert_eq!(dbl_stdin.status.code(), Some(2));
+
+    // 12. Empty --salt-file exits 2
+    let empty_salt = NamedTempFile::new().unwrap();
+    let empty_salt_out = mocksmith_bin()
+        .args([
+            "anonymize",
+            input.to_str().unwrap(),
+            "--policy",
+            policy.to_str().unwrap(),
+            "--salt-file",
+            empty_salt.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(empty_salt_out.status.code(), Some(2));
+
+    // 13. Non-UTF-8 --salt-env exits 2 (Unix)
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let bad_utf8 = OsString::from_vec(vec![0xff, 0xfe, 0xfd, 0x80]);
+        let non_utf8_out = mocksmith_bin()
+            .args([
+                "anonymize",
+                input.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--salt-env",
+                "TEST_NON_UTF8_SALT",
+                "--allow-weak-salt",
+            ])
+            .env("TEST_NON_UTF8_SALT", bad_utf8)
+            .output()
+            .unwrap();
+        assert_eq!(non_utf8_out.status.code(), Some(2));
+    }
+}
+
+#[test]
+fn anonymize_json_array_repeat_determinism_and_heterogeneous_csv_fail_closed() {
+    let dir = TempDir::new().unwrap();
+    let arr_in = dir.path().join("items.json");
+    let policy = dir.path().join("policy.toml");
+    let salt_file = write_strong_salt_file();
+
+    let mut records = Vec::new();
+    for i in 1..=40 {
+        records.push(serde_json::json!({
+            "id": i,
+            "email": format!("person{i}@private.internal"),
+            "notes": format!("Reach person{i}@private.internal")
+        }));
+    }
+    fs::write(&arr_in, serde_json::to_string_pretty(&records).unwrap()).unwrap();
+    fs::write(
+        &policy,
+        r#"
+version = 1
+[columns."items.id"]
+strategy = "pseudonymize"
+canonical_type = "integer"
+unique = true
+[columns."items.email"]
+strategy = "pseudonymize"
+semantic = "email"
+[columns."items.notes"]
+strategy = "scrub_text"
+"#,
+    )
+    .unwrap();
+
+    // Repeat CLI runs with --jobs 1 vs --jobs 4 must be byte-for-byte identical
+    let run_cli = |jobs: &str| {
+        let out = mocksmith_bin()
+            .args([
+                "anonymize",
+                arr_in.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--salt-file",
+                salt_file.path().to_str().unwrap(),
+                "--jobs",
+                jobs,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+
+    let bytes_j1 = run_cli("1");
+    let bytes_j4 = run_cli("4");
+    assert_eq!(bytes_j1, bytes_j4);
+    let rendered = String::from_utf8(bytes_j1).unwrap();
+    assert!(!rendered.contains("private.internal"));
+    assert!(rendered.contains("[REDACTED_EMAIL]"));
+
+    // Heterogeneous JSONL -> CSV must fail closed when a later row adds a key absent from header
+    let het_in = dir.path().join("het.jsonl");
+    let het_out = dir.path().join("het.csv");
+    let het_policy = dir.path().join("het_policy.toml");
+    fs::write(
+        &het_in,
+        "{\"id\":1}\n{\"id\":2,\"extra\":\"value_that_must_not_be_silently_dropped\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        &het_policy,
+        "version = 1\n[columns.\"het.id\"]\nstrategy = \"keep\"\n[columns.\"het.extra\"]\nstrategy = \"keep\"\n",
+    )
+    .unwrap();
+
+    let het_res = mocksmith_bin()
+        .args([
+            "anonymize",
+            het_in.to_str().unwrap(),
+            "--policy",
+            het_policy.to_str().unwrap(),
+            "--format",
+            "csv",
+            "--output",
+            het_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(het_res.status.code(), Some(1));
+    assert!(!het_out.exists(), "partial CSV must not remain on disk");
 }

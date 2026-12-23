@@ -280,6 +280,9 @@ struct SpanMatch {
 }
 
 /// Scrub inline PII patterns in free text using single-pass overlap-resolved span replacement.
+///
+/// Only scans JSON string values; non-string scalars pass through unchanged (use `pseudonymize`,
+/// `redact`, or `mask` for numeric PII fields).
 pub fn apply_scrub_text(
     val: &Value,
     detectors: &[ScrubDetector],
@@ -379,22 +382,24 @@ pub fn apply_scrub_text(
         return Value::String(text.to_string());
     }
 
-    // Sort by start offset asc, then higher priority (lower number) asc, then longer span desc.
+    // Resolve overlaps strictly by detector priority (lower wins), then longer span, then start offset.
     spans.sort_by(|a, b| {
-        a.start
-            .cmp(&b.start)
-            .then_with(|| a.priority.cmp(&b.priority))
+        a.priority
+            .cmp(&b.priority)
             .then_with(|| (b.end - b.start).cmp(&(a.end - a.start)))
+            .then_with(|| a.start.cmp(&b.start))
     });
 
     let mut chosen: Vec<SpanMatch> = Vec::with_capacity(spans.len());
-    let mut cursor = 0usize;
     for span in spans {
-        if span.start >= cursor {
-            cursor = span.end;
+        let overlaps = chosen
+            .iter()
+            .any(|c| span.start < c.end && c.start < span.end);
+        if !overlaps {
             chosen.push(span);
         }
     }
+    chosen.sort_by_key(|s| s.start);
 
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
@@ -535,5 +540,15 @@ mod tests {
             Some("***"),
         );
         assert_eq!(custom, serde_json::json!("Email *** from ***"));
+
+        // Higher-priority detector must win even when a lower-priority span starts earlier.
+        // Phone regex matches `123-456-7890` starting at offset 0, while Email (`7890@corp.io`)
+        // starts later with higher priority (2 vs 7).
+        let overlap = apply_scrub_text(
+            &serde_json::json!("123-456-7890@corp.io"),
+            &[ScrubDetector::Email, ScrubDetector::Phone],
+            None,
+        );
+        assert_eq!(overlap, serde_json::json!("[REDACTED_EMAIL]"));
     }
 }

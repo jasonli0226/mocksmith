@@ -568,11 +568,16 @@ fn read_sample_text(
     if target.in_format == OutputFormat::Csv && sample_rows > 0 {
         let mut rdr = csv::ReaderBuilder::new()
             .has_headers(true)
-            .from_path(&target.input.path)?;
+            .from_path(&target.input.path)
+            .map_err(|e| map_sample_csv_err(e, 0))?;
         let mut wtr = csv::Writer::from_writer(Vec::new());
-        wtr.write_record(rdr.headers()?)?;
-        for rec in rdr.records().take(sample_rows) {
-            wtr.write_record(&rec?)?;
+        let headers = rdr.headers().map_err(|e| map_sample_csv_err(e, 0))?.clone();
+        wtr.write_record(&headers)
+            .map_err(|e| map_sample_csv_err(e, 0))?;
+        for (idx, rec) in rdr.records().take(sample_rows).enumerate() {
+            let row = rec.map_err(|e| map_sample_csv_err(e, idx))?;
+            wtr.write_record(&row)
+                .map_err(|e| map_sample_csv_err(e, idx))?;
         }
         let bytes = wtr
             .into_inner()
@@ -725,6 +730,19 @@ fn validate_sampled_object_keys(
         path_segments.pop();
     }
     Ok(())
+}
+
+fn map_sample_csv_err(err: csv::Error, record_index: usize) -> MocksmithError {
+    let summary = match err.kind() {
+        csv::ErrorKind::UnequalLengths { .. } => "unequal column count",
+        csv::ErrorKind::Utf8 { .. } => "invalid UTF-8 sequence",
+        csv::ErrorKind::Io(_) => return MocksmithError::Io(std::io::Error::other("CSV I/O error")),
+        _ => "malformed CSV syntax",
+    };
+    MocksmithError::DataParse {
+        record_index,
+        message: format!("failed to sample CSV: {summary}"),
+    }
 }
 
 fn format_extension(fmt: OutputFormat) -> &'static str {

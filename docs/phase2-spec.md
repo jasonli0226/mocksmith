@@ -229,7 +229,7 @@ Using `ChaCha20Rng::from_seed(*key_32)`:
 * **Malformed values:** Honor effective `on_parse_error` (`"error"` fail-closed by default, or `"redact"` → `"[REDACTED]"`).
 
 ### 6.3 `scrub_text`
-* Scans string values for inline matches across enabled `detectors` (default: `email`, `phone`, `ssn`, `credit_card`, `ipv4`, `ipv6`, `secret_token`).
+* Scans string values for inline matches across enabled `detectors` (default: `email`, `phone`, `ssn`, `credit_card`, `ipv4`, `ipv6`, `secret_token`). Non-string JSON scalars pass through unchanged (use `pseudonymize`, `redact`, or `mask` for numeric PII columns).
 * Candidate `ssn` and `credit_card` matches are validated with area/group/serial and Luhn checks to avoid false positives on order numbers/timestamps.
 * Collects all valid spans, resolves overlaps deterministically (higher-priority detector / longer span wins), and rebuilds the string in a **single pass**. Default replacement emits per-detector tags (`[REDACTED_EMAIL]`, `[REDACTED_PHONE]`, `[REDACTED_SSN]`, `[REDACTED_CREDIT_CARD]`, `[REDACTED_IPV4]`, `[REDACTED_IPV6]`, `[REDACTED_SECRET]`); setting `replacement = "..."` overrides all tags globally with that literal string.
 

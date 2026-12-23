@@ -666,8 +666,6 @@ fn recommend_column_rule(col: &crate::stats::ColumnStats) -> ColumnRule {
             let mut r = ColumnRule::simple(Strategy::Generalize);
             r.precision = match col.detected_pii {
                 Some(SemanticKind::PostalCode) => Some(GeneralizePrecision::Prefix3),
-                Some(SemanticKind::IpV4) => Some(GeneralizePrecision::Ipv4_24),
-                Some(SemanticKind::IpV6) => Some(GeneralizePrecision::Ipv6_48),
                 _ => Some(GeneralizePrecision::Decade),
             };
             r
@@ -931,5 +929,90 @@ strategy = "generalize"
             Policy::from_toml_str(bad_gen),
             Err(MocksmithError::Policy(_))
         ));
+    }
+
+    #[test]
+    fn emitted_policy_matches_phase2_spec_mapping() {
+        use crate::ir::PiiClass;
+        use crate::stats::ColumnStats;
+
+        let mk_col = |name: &str, ty: &str, pii: Option<SemanticKind>| ColumnStats {
+            name: name.to_string(),
+            inferred_type: ty.to_string(),
+            nullable: false,
+            null_count: 0,
+            null_ratio: 0.0,
+            distinct_count: 10,
+            distinct_ratio: 1.0,
+            min: None,
+            max: None,
+            min_len: None,
+            max_len: None,
+            detected_pii: pii,
+            pii_class: pii
+                .map(SemanticKind::default_pii_class)
+                .unwrap_or(PiiClass::None),
+            confidence: if pii.is_some() { 0.95 } else { 0.0 },
+            recommended_action: semantic::recommended_action(pii),
+            top_values: None,
+        };
+
+        let stats = DatasetStats {
+            path: "users.csv".to_string(),
+            format: "csv".to_string(),
+            rows_scanned: 10,
+            columns: vec![
+                mk_col("ip", "string", Some(SemanticKind::IpV4)),
+                mk_col("ip6", "string", Some(SemanticKind::IpV6)),
+                mk_col("city", "string", Some(SemanticKind::City)),
+                mk_col("zip", "string", Some(SemanticKind::PostalCode)),
+                mk_col("birth_date", "date", None),
+                mk_col("api_key", "string", Some(SemanticKind::SecretToken)),
+                mk_col("email", "string", Some(SemanticKind::Email)),
+                mk_col("tier", "string", None),
+            ],
+        };
+
+        let policy = Policy::from_dataset_stats(&[("users".to_string(), &stats)]).unwrap();
+        assert_eq!(
+            policy.resolve_field("users", "ip").unwrap().strategy(),
+            Strategy::Pseudonymize
+        );
+        assert_eq!(
+            policy.resolve_field("users", "ip6").unwrap().strategy(),
+            Strategy::Pseudonymize
+        );
+        assert_eq!(
+            policy.resolve_field("users", "city").unwrap().strategy(),
+            Strategy::Pseudonymize
+        );
+        assert_eq!(
+            policy.resolve_field("users", "zip").unwrap(),
+            ResolvedRule::Generalize {
+                precision: Some(GeneralizePrecision::Prefix3),
+                bucket_size: None,
+                on_parse_error: OnParseError::Error,
+            }
+        );
+        assert_eq!(
+            policy.resolve_field("users", "birth_date").unwrap(),
+            ResolvedRule::Generalize {
+                precision: Some(GeneralizePrecision::Decade),
+                bucket_size: None,
+                on_parse_error: OnParseError::Error,
+            }
+        );
+        assert_eq!(
+            policy.resolve_field("users", "api_key").unwrap().strategy(),
+            Strategy::Redact
+        );
+        assert_eq!(
+            policy.resolve_field("users", "email").unwrap().strategy(),
+            Strategy::Pseudonymize
+        );
+        assert_eq!(
+            policy.resolve_field("users", "tier").unwrap().strategy(),
+            Strategy::Keep
+        );
     }
 }

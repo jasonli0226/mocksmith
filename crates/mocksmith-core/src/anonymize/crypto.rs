@@ -271,12 +271,8 @@ impl CollisionGuard {
                     }
                     return Ok(candidate);
                 }
-                Some(&existing_in) if existing_in == in_tag => {
-                    table.in_to_counter.insert(in_tag, counter);
-                    return Ok(candidate);
-                }
                 Some(_) => {
-                    // Genuine collision with a different input; try next counter.
+                    // Genuine collision with a different input (`in_to_counter` handled cache hits above).
                     continue;
                 }
             }

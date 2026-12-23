@@ -171,28 +171,30 @@ impl Anonymizer {
                 transform_record_stateless(policy, salt, alias, record_index, rec, verify_unique)
             };
 
-            let mut intermediate: Vec<BatchRow> = if self.options.jobs == Some(1) || batch_len < 16
-            {
-                batch
-                    .into_iter()
-                    .enumerate()
-                    .map(transform_one)
-                    .collect::<Result<Vec<_>>>()?
-            } else if let Some(pool) = &thread_pool {
-                pool.install(|| {
+            let batch_results: Vec<Result<BatchRow>> =
+                if self.options.jobs == Some(1) || batch_len < 16 {
+                    batch.into_iter().enumerate().map(transform_one).collect()
+                } else if let Some(pool) = &thread_pool {
+                    pool.install(|| {
+                        batch
+                            .into_par_iter()
+                            .enumerate()
+                            .map(transform_one)
+                            .collect()
+                    })
+                } else {
                     batch
                         .into_par_iter()
                         .enumerate()
                         .map(transform_one)
-                        .collect::<Result<Vec<_>>>()
-                })?
-            } else {
-                batch
-                    .into_par_iter()
-                    .enumerate()
-                    .map(transform_one)
-                    .collect::<Result<Vec<_>>>()?
-            };
+                        .collect()
+                };
+
+            // Report the lowest failing record_index deterministically regardless of `--jobs`.
+            let mut intermediate = Vec::with_capacity(batch_len);
+            for res in batch_results {
+                intermediate.push(res?);
+            }
 
             // Phase B: deterministic sequential pass for unique-guarded cells, then stream write.
             for row in &mut intermediate {
