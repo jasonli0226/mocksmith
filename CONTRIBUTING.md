@@ -16,6 +16,8 @@ cargo test --workspace
 Requires Python `3.9+` and `maturin`:
 ```bash
 cd bindings/python
+python3 -m venv .venv && source .venv/bin/activate
+pip install maturin pytest
 maturin develop --release
 pytest -v
 ```

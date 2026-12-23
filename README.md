@@ -26,6 +26,7 @@ mocksmith --help
 ### Python (`bindings/python`, Python 3.9+, `maturin`)
 ```bash
 cd bindings/python
+python3 -m venv .venv && source .venv/bin/activate
 pip install maturin
 maturin develop --release
 ```
