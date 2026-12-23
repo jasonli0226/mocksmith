@@ -3,7 +3,7 @@
 **Schema-driven synthetic data generator & referentially-consistent dataset anonymizer in Rust — built for applications, CLIs, and AI agents.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Status: Phase 1 In Progress](https://img.shields.io/badge/status-phase%201%20mvp-blue.svg)](docs/roadmap.md)
+[![Status: v0.2.0](https://img.shields.io/badge/status-v0.2.0%20phase%202-brightgreen.svg)](docs/roadmap.md)
 
 `mocksmith` is a zero-dependency Rust library and standalone CLI that solves two related problems with one unified schema engine:
 
@@ -75,14 +75,22 @@ mocksmith inspect prod_orders.csv --json
 mocksmith validate --schema schemas/user.schema.json fixtures/users.jsonl --json
 ```
 
-### 4. Anonymize across multiple files *(Phase 2)*
+### 4. Anonymize across multiple files
 ```bash
+# Generate a fail-closed starter policy (zero raw values included)
+mocksmith inspect prod_users.csv prod_orders.jsonl \
+  --alias users=prod_users.csv \
+  --alias orders=prod_orders.jsonl \
+  --emit-policy policy.toml
+
+# Anonymize multiple files with consistent cross-file joins
 mocksmith anonymize \
   --policy policy.toml \
   --salt-file /run/secrets/mocksmith_salt \
   --out-dir ./safe_data \
   --alias users=prod_users.csv \
-  --alias orders=prod_orders.jsonl
+  --alias orders=prod_orders.jsonl \
+  prod_users.csv prod_orders.jsonl
 ```
 
 ---
@@ -111,6 +119,8 @@ for row in generator.take_records(100)? {
 * [CLI Specification](docs/cli-spec.md) — Commands, flags, exit codes, versioned JSON reports, and `policy.toml` specification.
 * [AI Agent Integration Guide](docs/ai-agent-integration.md) — Token-efficient workflows, honest privacy guardrails, and agent ergonomics.
 * [Phase 1 Technical Spec](docs/phase1-spec.md) — Detailed `v0.1.0` crate design, supported JSON Schema kernel, and verification plan.
+* [Phase 2 Technical Spec](docs/phase2-spec.md) — Detailed `v0.2.0` dataset anonymizer, fail-closed TOML policy engine, salted collision guard, and streaming/Rayon design.
+* [Changelog](CHANGELOG.md) — Release history and behavior-change notes.
 * [Roadmap](docs/roadmap.md) — Phased delivery milestones and non-goals.
 
 ---

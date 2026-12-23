@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -16,13 +16,18 @@ authors = ["Jason Li"]
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
 csv = "1"
+hmac = "0.12"
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
 rand = "0.9"
 rand_chacha = "0.9"
+rayon = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
+toml = "0.8"
 uuid = "1"
+zeroize = { version = "1", features = ["derive"] }

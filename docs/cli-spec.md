@@ -103,12 +103,14 @@ Scan one or more datasets to infer schema, aggregate stats, and likely PII colum
 ```bash
 mocksmith inspect <INPUT...> \
   [--format auto|csv|json|jsonl] \
+  [--alias <NAME=PATH>...] \
   [--sample-rows <N>] \
   [--show-top-values] \
   [--emit-policy <PATH>] \
   [--fail-on-pii] \
   [--json] \
-  [--report none|text|json]
+  [--report none|text|json] \
+  [--report-file <PATH>]
 ```
 
 * **Privacy rule:** Raw values (including low-cardinality enum values) are **never** printed by default—only counts and cardinality (`distinct_count`, `distinct_ratio`). `--show-top-values` explicitly opts into displaying top values **only for columns with `detected_pii == null`**.
@@ -188,22 +190,29 @@ Transform real datasets into safe, format-preserving synthetic mirrors.
 
 ```bash
 mocksmith anonymize <INPUT...> \
-  [--policy <PATH>] \
-  [--auto] \
+  [--policy <PATH> | --auto] \
   [--alias <NAME=PATH>...] \
   [--salt-env <ENV_VAR> | --salt-file <PATH>] \
   [--allow-weak-salt] \
   [--verify-unique] \
   [--output <PATH> | --out-dir <DIR>] \
-  [--format auto|csv|json|jsonl|parquet] \
+  [--format auto|csv|json|jsonl] \
+  [--max-bytes <N>] \
+  [--sample-rows <N>] \
+  [--jobs <N>] \
   [--dry-run] \
-  [--report none|text|json]
+  [--report none|text|json] \
+  [--report-file <PATH>]
 ```
+
+* `--format` selects the **output** format (`auto` preserves each input's format). Parquet support is planned for Phase 3.
 
 #### Multi-File Disambiguation Rules
 * Policy column prefixes (e.g., `"users.email"`) resolve to each input's **filename stem** (e.g., `users.csv` → `users`), or an explicit `--alias users=prod_users.csv` override.
+* Aliases must not contain `.` or `*`, and every `--alias NAME=PATH` must match an entry in `<INPUT...>` (else exit code `2`). Filename stems containing `.` require an explicit `--alias`.
 * Duplicate stems without `--alias` fail with exit code `2`.
 * Passing `--output <PATH>` with more than one input file fails with exit code `2` (use `--out-dir <DIR>`).
+* In-place overwrite (output path matching an input path) fails immediately with exit code `2`. File outputs are written atomically via sibling temporary files so mid-stream failures leave no partial files on disk.
 * When reading from `stdin` (`-`), the default alias is `stdin` (overridable via `--alias users=-`).
 
 ---

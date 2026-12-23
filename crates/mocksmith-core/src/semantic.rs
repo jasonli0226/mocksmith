@@ -188,13 +188,26 @@ pub fn detect_value_semantic(raw: &str) -> Option<SemanticKind> {
 }
 
 /// Map a detected PII semantic kind to a recommended anonymization action.
+///
+/// Since v0.2.0, `City` maps to `Pseudonymize` (instead of `Generalize`) to align
+/// with actionable Phase 2 policy strategies emitted by `inspect --emit-policy`.
 pub fn recommended_action(pii: Option<SemanticKind>) -> RecommendedAction {
     match pii {
         None => RecommendedAction::Keep,
         Some(SemanticKind::SecretToken) => RecommendedAction::Redact,
-        Some(SemanticKind::City | SemanticKind::PostalCode) => RecommendedAction::Generalize,
+        Some(SemanticKind::PostalCode) => RecommendedAction::Generalize,
         Some(_) => RecommendedAction::Pseudonymize,
     }
+}
+
+/// Returns true if a column name looks like a date-of-birth field.
+pub fn is_birth_date_name(column_name: &str) -> bool {
+    let norm = normalize_name(column_name);
+    matches!(
+        norm.as_str(),
+        "dob" | "birth_date" | "birthdate" | "birthday" | "date_of_birth"
+    ) || norm.ends_with("_birth_date")
+        || norm.ends_with("_dob")
 }
 
 /// Combine column-name heuristics with value-level hit ratios into a PII decision.
@@ -270,7 +283,8 @@ fn normalize_name(input: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn is_valid_ssn(s: &str) -> bool {
+/// Validates a US SSN (`AAA-GG-SSSS`) excluding invalid area/group/serial blocks.
+pub fn is_valid_ssn(s: &str) -> bool {
     let Some(caps) = SSN_RE.captures(s) else {
         return false;
     };

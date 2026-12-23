@@ -1,6 +1,7 @@
 //! `mocksmith-core`: Pure-Rust schema-driven synthetic data generator,
 //! dataset inspector, and schema validator.
 
+pub mod anonymize;
 pub mod error;
 pub mod generator;
 pub mod io;
@@ -10,9 +11,17 @@ pub mod semantic;
 pub mod stats;
 pub mod validate;
 
+pub use anonymize::crypto::{CollisionGuard, Salt};
+pub use anonymize::policy::{
+    CanonicalType, ColumnRule, GeneralizePrecision, NamespaceRule, OnParseError, Policy,
+    PolicyDefaults, ResolvedRule, ScrubDetector, Strategy, UnmatchedAction, validate_alias,
+};
+pub use anonymize::{AnonymizeOptions, Anonymizer, ColumnPlan, DatasetAnonymizeStats};
 pub use error::{MocksmithError, Result};
 pub use generator::{GenerateOptions, Generator, Profile, SeedSource};
-pub use io::{OutputFormat, RecordWriter, create_writer};
+pub use io::{
+    OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader, create_writer,
+};
 pub use ir::{
     CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,
     SchemaGraph, SemanticKind,
