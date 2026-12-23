@@ -42,8 +42,14 @@ impl<W: Write> CsvRecordWriter<W> {
             model.fields.keys().cloned().collect()
         };
 
+        Self::with_headers(out, headers)
+    }
+
+    pub(crate) fn with_headers(out: LimitedWriter<W>, headers: Vec<String>) -> Result<Self> {
         let mut writer = csv::Writer::from_writer(out);
-        writer.write_record(&headers).map_err(map_csv_err)?;
+        if !headers.is_empty() {
+            writer.write_record(&headers).map_err(map_csv_err)?;
+        }
         Ok(Self { writer, headers })
     }
 }

@@ -5,10 +5,12 @@ use std::time::Instant;
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 
-use mocksmith_core::{DatasetStats, InferOptions, MocksmithError, SchemaInputFormat, parsers};
+use mocksmith_core::{
+    DatasetStats, InferOptions, MocksmithError, Policy, SchemaInputFormat, parsers,
+};
 
 use crate::ExitStatus;
-use crate::commands::read_text_input;
+use crate::commands::{read_text_input, resolve_input_aliases};
 use crate::report::{CommandReport, ReportFormat, ReportMetrics};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -41,6 +43,10 @@ pub struct InspectArgs {
     #[arg(short, long, value_enum, default_value_t = InspectFormat::Auto)]
     pub format: InspectFormat,
 
+    /// Override dataset alias for policy emission (format: NAME=PATH).
+    #[arg(long = "alias", value_name = "NAME=PATH")]
+    pub aliases: Vec<String>,
+
     /// Maximum rows sampled per file.
     #[arg(long, default_value_t = 10_000)]
     pub sample_rows: usize,
@@ -48,6 +54,10 @@ pub struct InspectArgs {
     /// Opt-in to display top frequent values for non-PII columns ONLY.
     #[arg(long)]
     pub show_top_values: bool,
+
+    /// Emit a fail-closed starter `policy.toml` (zero raw dataset values) to PATH.
+    #[arg(long)]
+    pub emit_policy: Option<PathBuf>,
 
     /// Exit with code 4 if any column triggers a PII detector.
     #[arg(long)]
@@ -76,12 +86,17 @@ struct InspectOutput {
 pub fn run(args: InspectArgs) -> std::result::Result<ExitStatus, MocksmithError> {
     let start = Instant::now();
 
-    let stdin_count = args.inputs.iter().filter(|i| i.as_str() == "-").count();
-    if stdin_count > 1 {
-        return Err(MocksmithError::InvalidArgument(
-            "stdin ('-') may only be specified once".to_string(),
-        ));
-    }
+    let resolved_inputs = if args.emit_policy.is_some() || !args.aliases.is_empty() {
+        Some(resolve_input_aliases(&args.inputs, &args.aliases)?)
+    } else {
+        let stdin_count = args.inputs.iter().filter(|i| i.as_str() == "-").count();
+        if stdin_count > 1 {
+            return Err(MocksmithError::InvalidArgument(
+                "stdin ('-') may only be specified once".to_string(),
+            ));
+        }
+        None
+    };
 
     let infer_opts = InferOptions {
         sample_rows: args.sample_rows,
@@ -108,6 +123,23 @@ pub fn run(args: InspectArgs) -> std::result::Result<ExitStatus, MocksmithError>
         })?;
         total_rows += stats.rows_scanned;
         files.push(stats);
+    }
+
+    if let Some(policy_path) = &args.emit_policy {
+        let resolved_list = resolved_inputs.as_ref().expect("resolved aliases");
+        let pairs: Vec<(String, &DatasetStats)> = resolved_list
+            .iter()
+            .zip(files.iter())
+            .map(|(r, s)| (r.alias.clone(), s))
+            .collect();
+        let policy = Policy::from_dataset_stats(&pairs)?;
+        let rendered_toml = policy.to_toml_string_with_header()?;
+        if let Some(parent) = policy_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(policy_path, rendered_toml)?;
     }
 
     let has_pii = files.iter().any(DatasetStats::has_pii);
@@ -151,7 +183,10 @@ pub fn run(args: InspectArgs) -> std::result::Result<ExitStatus, MocksmithError>
         } else {
             "ok"
         },
-        resolved_options: None,
+        resolved_options: args
+            .emit_policy
+            .as_ref()
+            .map(|p| serde_json::json!({ "emit_policy": p.display().to_string() })),
         metrics: ReportMetrics {
             rows_emitted: total_rows,
             bytes_written,

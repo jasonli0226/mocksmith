@@ -27,6 +27,16 @@ pub enum MocksmithError {
     #[error("invalid regex pattern at '{pointer}': {message}")]
     InvalidRegex { pointer: String, message: String },
 
+    #[error("policy error: {0}")]
+    Policy(String),
+
+    #[error("anonymization error at record {record_index}, column '{column}': {message}")]
+    Anonymize {
+        record_index: usize,
+        column: String,
+        message: String,
+    },
+
     #[error("generation error: {0}")]
     Generation(String),
 

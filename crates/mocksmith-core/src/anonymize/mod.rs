@@ -1,0 +1,711 @@
+pub mod crypto;
+pub mod policy;
+pub mod transforms;
+
+use rayon::prelude::*;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::anonymize::crypto::{CollisionGuard, CollisionQuery, Salt, normalize_value};
+use crate::anonymize::policy::{OnParseError, Policy, ResolvedRule, Strategy};
+use crate::error::{MocksmithError, Result};
+use crate::io::{RecordReader, RecordWriter};
+
+pub const DEFAULT_BATCH_SIZE: usize = 1024;
+
+/// Runtime options for [`Anonymizer`].
+#[derive(Debug, Clone)]
+pub struct AnonymizeOptions {
+    pub verify_unique: bool,
+    pub jobs: Option<usize>,
+    pub batch_size: usize,
+}
+
+impl Default for AnonymizeOptions {
+    fn default() -> Self {
+        Self {
+            verify_unique: false,
+            jobs: None,
+            batch_size: DEFAULT_BATCH_SIZE,
+        }
+    }
+}
+
+/// Summary of how a single top-level column will be transformed (used by `--dry-run`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ColumnPlan {
+    pub column: String,
+    pub strategy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<String>,
+    pub unique: bool,
+}
+
+/// Per-dataset execution statistics returned after streaming anonymization.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DatasetAnonymizeStats {
+    pub rows_processed: u64,
+    pub bytes_written: u64,
+    pub collisions_repaired: u64,
+}
+
+/// Streaming dataset anonymizer sharing a salted [`CollisionGuard`] across files in one run.
+pub struct Anonymizer {
+    policy: Policy,
+    salt: Option<Salt>,
+    options: AnonymizeOptions,
+    collision_guard: CollisionGuard,
+}
+
+impl Anonymizer {
+    pub fn new(policy: Policy, salt: Option<Salt>, options: AnonymizeOptions) -> Result<Self> {
+        policy.validate()?;
+        Ok(Self {
+            policy,
+            salt,
+            options,
+            collision_guard: CollisionGuard::new(),
+        })
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    pub fn total_collisions_repaired(&self) -> u64 {
+        self.collision_guard.collisions_repaired()
+    }
+
+    /// Resolve and validate a dry-run transformation plan for known column names.
+    ///
+    /// Fails closed with [`MocksmithError::Policy`] if any column is unmatched under
+    /// `defaults.on_unmatched_column = "error"`.
+    pub fn plan_columns(&self, alias: &str, columns: &[String]) -> Result<Vec<ColumnPlan>> {
+        let mut plan = Vec::with_capacity(columns.len());
+        for col in columns {
+            if !self.policy.has_direct_rule(alias, col) && self.policy.has_nested_rules(alias, col)
+            {
+                plan.push(ColumnPlan {
+                    column: col.clone(),
+                    strategy: "nested".to_string(),
+                    namespace: None,
+                    semantic: None,
+                    unique: false,
+                });
+                continue;
+            }
+            let rule = self.policy.resolve_field(alias, col)?;
+            plan.push(ColumnPlan {
+                column: col.clone(),
+                strategy: rule.strategy().as_str().to_string(),
+                namespace: rule.namespace().map(ToString::to_string),
+                semantic: rule.semantic().map(|s| s.as_str().to_string()),
+                unique: rule.is_unique() || (self.options.verify_unique && rule.is_pseudonymize()),
+            });
+        }
+        Ok(plan)
+    }
+
+    /// Compute the output CSV headers (excluding `drop`ped columns) while validating fail-closed coverage.
+    pub fn resolve_csv_output_headers(
+        &self,
+        alias: &str,
+        input_headers: &[String],
+    ) -> Result<Vec<String>> {
+        let mut out = Vec::with_capacity(input_headers.len());
+        for col in input_headers {
+            let rule = self.policy.resolve_field(alias, col)?;
+            if rule.strategy() != Strategy::Drop {
+                out.push(col.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Stream, transform, and write all records for a single dataset in deterministic order.
+    ///
+    /// Stateless cells are transformed in parallel across each batch using Rayon; any column
+    /// requiring `CollisionGuard` (`unique = true` or `--verify-unique`) resolves sequentially
+    /// in exact input row order so output is byte-for-byte identical regardless of thread count.
+    pub fn anonymize_stream(
+        &mut self,
+        alias: &str,
+        reader: &mut dyn RecordReader,
+        mut writer: Box<dyn RecordWriter>,
+    ) -> Result<DatasetAnonymizeStats> {
+        let batch_size = self.options.batch_size.max(1);
+        let start_collisions = self.collision_guard.collisions_repaired();
+        let mut rows_processed = 0u64;
+        let mut record_offset = 0usize;
+
+        let thread_pool = match self.options.jobs {
+            Some(j) if j > 1 => Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(j)
+                    .build()
+                    .map_err(|e| {
+                        MocksmithError::InvalidArgument(format!(
+                            "failed to create thread pool: {e}"
+                        ))
+                    })?,
+            ),
+            _ => None,
+        };
+
+        loop {
+            let batch = reader.read_batch(batch_size)?;
+            if batch.is_empty() {
+                break;
+            }
+            let batch_len = batch.len();
+
+            // Phase A: parallel stateless pass over the batch (leaving unique-guarded cells as Deferred).
+            let policy = &self.policy;
+            let salt = self.salt.as_ref();
+            let verify_unique = self.options.verify_unique;
+
+            let transform_one = |(local_idx, rec): (usize, Value)| -> Result<BatchRow> {
+                let record_index = record_offset + local_idx;
+                transform_record_stateless(policy, salt, alias, record_index, rec, verify_unique)
+            };
+
+            let mut intermediate: Vec<BatchRow> = if self.options.jobs == Some(1) || batch_len < 16
+            {
+                batch
+                    .into_iter()
+                    .enumerate()
+                    .map(transform_one)
+                    .collect::<Result<Vec<_>>>()?
+            } else if let Some(pool) = &thread_pool {
+                pool.install(|| {
+                    batch
+                        .into_par_iter()
+                        .enumerate()
+                        .map(transform_one)
+                        .collect::<Result<Vec<_>>>()
+                })?
+            } else {
+                batch
+                    .into_par_iter()
+                    .enumerate()
+                    .map(transform_one)
+                    .collect::<Result<Vec<_>>>()?
+            };
+
+            // Phase B: deterministic sequential pass for unique-guarded cells, then stream write.
+            for row in &mut intermediate {
+                if !row.deferred.is_empty() {
+                    let salt_ref = self.salt.as_ref().ok_or_else(|| {
+                        MocksmithError::Policy(
+                            "pseudonymize requires a secret salt via --salt-env or --salt-file"
+                                .to_string(),
+                        )
+                    })?;
+                    for deferred in &row.deferred {
+                        let query = CollisionQuery {
+                            namespace: &deferred.namespace,
+                            canonical_type: deferred.canonical_type,
+                            canonical_bytes: deferred.canonical.as_bytes(),
+                            record_index: row.record_index,
+                            column: &deferred.full_path,
+                        };
+                        let resolved =
+                            self.collision_guard.resolve(salt_ref, &query, |counter| {
+                                transforms::synthesize_pseudonym(
+                                    salt_ref,
+                                    &deferred.namespace,
+                                    deferred.canonical_type,
+                                    deferred.canonical.as_bytes(),
+                                    deferred.semantic,
+                                    counter,
+                                )
+                            })?;
+                        set_nested_value(&mut row.record, &deferred.segments, resolved);
+                    }
+                }
+                writer.write_record(&row.record)?;
+            }
+
+            rows_processed += batch_len as u64;
+            record_offset += batch_len;
+        }
+
+        let bytes_written = writer.finish()?;
+        let collisions_repaired = self
+            .collision_guard
+            .collisions_repaired()
+            .saturating_sub(start_collisions);
+
+        Ok(DatasetAnonymizeStats {
+            rows_processed,
+            bytes_written,
+            collisions_repaired,
+        })
+    }
+}
+
+struct DeferredUnique {
+    segments: Vec<String>,
+    full_path: String,
+    namespace: String,
+    canonical_type: policy::CanonicalType,
+    canonical: String,
+    semantic: Option<crate::ir::SemanticKind>,
+}
+
+struct BatchRow {
+    record_index: usize,
+    record: Value,
+    deferred: Vec<DeferredUnique>,
+}
+
+fn transform_record_stateless(
+    policy: &Policy,
+    salt: Option<&Salt>,
+    alias: &str,
+    record_index: usize,
+    record: Value,
+    verify_unique: bool,
+) -> Result<BatchRow> {
+    let Value::Object(map) = record else {
+        return Err(MocksmithError::DataParse {
+            record_index,
+            message: "expected JSON object record".to_string(),
+        });
+    };
+
+    let mut deferred = Vec::new();
+    let mut path_segments = Vec::new();
+    let out_map = transform_object(
+        policy,
+        salt,
+        alias,
+        record_index,
+        map,
+        &mut path_segments,
+        verify_unique,
+        &mut deferred,
+    )?;
+
+    Ok(BatchRow {
+        record_index,
+        record: Value::Object(out_map),
+        deferred,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_object(
+    policy: &Policy,
+    salt: Option<&Salt>,
+    alias: &str,
+    record_index: usize,
+    map: Map<String, Value>,
+    path_segments: &mut Vec<String>,
+    verify_unique: bool,
+    deferred: &mut Vec<DeferredUnique>,
+) -> Result<Map<String, Value>> {
+    let mut out = Map::with_capacity(map.len());
+    let preserve_nulls = policy.defaults.preserve_nulls;
+
+    for (key, val) in map {
+        path_segments.push(key.clone());
+        let field_path = path_segments.join(".");
+        let has_direct = policy.has_direct_rule(alias, &field_path);
+        let has_nested = !has_direct && policy.has_nested_rules(alias, &field_path);
+
+        if has_nested {
+            match val {
+                Value::Object(child_map) => {
+                    let transformed_child = transform_object(
+                        policy,
+                        salt,
+                        alias,
+                        record_index,
+                        child_map,
+                        path_segments,
+                        verify_unique,
+                        deferred,
+                    )?;
+                    out.insert(key, Value::Object(transformed_child));
+                }
+                Value::Null if preserve_nulls => {
+                    out.insert(key, Value::Null);
+                }
+                Value::Array(_) => {
+                    path_segments.pop();
+                    return Err(MocksmithError::Anonymize {
+                        record_index,
+                        column: format!("{alias}.{field_path}"),
+                        message:
+                            "nested dot-path rules cannot traverse through JSON arrays in Phase 2"
+                                .to_string(),
+                    });
+                }
+                _ => {
+                    path_segments.pop();
+                    return Err(MocksmithError::Anonymize {
+                        record_index,
+                        column: format!("{alias}.{field_path}"),
+                        message: "expected nested JSON object for configured child path rules"
+                            .to_string(),
+                    });
+                }
+            }
+            path_segments.pop();
+            continue;
+        }
+
+        let rule = policy.resolve_field(alias, &field_path)?;
+        if matches!(rule, ResolvedRule::Drop) {
+            path_segments.pop();
+            continue;
+        }
+
+        if val.is_null() && preserve_nulls {
+            out.insert(key, Value::Null);
+            path_segments.pop();
+            continue;
+        }
+
+        let transformed = apply_rule(
+            &rule,
+            salt,
+            alias,
+            &field_path,
+            path_segments,
+            record_index,
+            val,
+            verify_unique,
+            deferred,
+        )?;
+        out.insert(key, transformed);
+        path_segments.pop();
+    }
+
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_rule(
+    rule: &ResolvedRule,
+    salt: Option<&Salt>,
+    alias: &str,
+    field_path: &str,
+    path_segments: &[String],
+    record_index: usize,
+    val: Value,
+    verify_unique: bool,
+    deferred: &mut Vec<DeferredUnique>,
+) -> Result<Value> {
+    let full_col = format!("{alias}.{field_path}");
+    match rule {
+        ResolvedRule::Keep => Ok(val),
+        ResolvedRule::Drop => Ok(Value::Null),
+        ResolvedRule::Redact { replacement } => Ok(Value::String(replacement.clone())),
+        ResolvedRule::Mask {
+            keep_first,
+            keep_last,
+            mask_char,
+            preserve_format,
+        } => Ok(transforms::apply_mask(
+            &val,
+            *keep_first,
+            *keep_last,
+            *mask_char,
+            *preserve_format,
+        )),
+        ResolvedRule::Generalize {
+            precision,
+            bucket_size,
+            on_parse_error,
+        } => match transforms::apply_generalize(&val, *precision, *bucket_size) {
+            Ok(v) => Ok(v),
+            Err(msg) => match on_parse_error {
+                OnParseError::Redact => Ok(Value::String("[REDACTED]".to_string())),
+                OnParseError::Error => Err(MocksmithError::Anonymize {
+                    record_index,
+                    column: full_col,
+                    message: msg.to_string(),
+                }),
+            },
+        },
+        ResolvedRule::ScrubText {
+            detectors,
+            replacement,
+        } => Ok(transforms::apply_scrub_text(
+            &val,
+            detectors,
+            replacement.as_deref(),
+        )),
+        ResolvedRule::Pseudonymize {
+            namespace,
+            canonical_type,
+            case_fold,
+            semantic,
+            unique,
+            on_parse_error,
+        } => {
+            let salt_ref = salt.ok_or_else(|| {
+                MocksmithError::Policy(
+                    "pseudonymize requires a secret salt via --salt-env or --salt-file".to_string(),
+                )
+            })?;
+            let canonical = match normalize_value(&val, *canonical_type, *case_fold) {
+                Ok(c) => c,
+                Err(msg) => match on_parse_error {
+                    OnParseError::Redact => return Ok(Value::String("[REDACTED]".to_string())),
+                    OnParseError::Error => {
+                        return Err(MocksmithError::Anonymize {
+                            record_index,
+                            column: full_col,
+                            message: msg.to_string(),
+                        });
+                    }
+                },
+            };
+
+            if *unique || verify_unique {
+                deferred.push(DeferredUnique {
+                    segments: path_segments.to_vec(),
+                    full_path: full_col,
+                    namespace: namespace.clone(),
+                    canonical_type: *canonical_type,
+                    canonical,
+                    semantic: *semantic,
+                });
+                Ok(Value::Null)
+            } else {
+                Ok(transforms::synthesize_pseudonym(
+                    salt_ref,
+                    namespace,
+                    *canonical_type,
+                    canonical.as_bytes(),
+                    *semantic,
+                    0,
+                ))
+            }
+        }
+    }
+}
+
+fn set_nested_value(root: &mut Value, segments: &[String], new_val: Value) {
+    let mut cur = root;
+    for (idx, seg) in segments.iter().enumerate() {
+        if idx + 1 == segments.len() {
+            if let Value::Object(map) = cur {
+                map.insert(seg.clone(), new_val);
+            }
+            return;
+        }
+        if let Value::Object(map) = cur {
+            if let Some(next) = map.get_mut(seg) {
+                cur = next;
+            } else {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+    use crate::io::{OutputFormat, create_dynamic_writer, create_reader};
+
+    fn test_salt() -> Salt {
+        let bytes: Vec<u8> = (0u8..32)
+            .map(|i| i.wrapping_mul(7).wrapping_add(3))
+            .collect();
+        Salt::from_bytes(bytes, false).unwrap().0
+    }
+
+    #[test]
+    fn cross_format_join_and_rayon_determinism() {
+        let policy_toml = r#"
+version = 1
+
+[defaults]
+on_unmatched_column = "error"
+preserve_nulls = true
+
+[namespaces.user_identity]
+columns = ["users.id", "orders.user_id"]
+canonical_type = "integer"
+unique = true
+
+[columns."users.email"]
+strategy = "pseudonymize"
+semantic = "email"
+
+[columns."users.birth_date"]
+strategy = "generalize"
+precision = "decade"
+
+[columns."orders.amount"]
+strategy = "keep"
+
+[columns."orders.notes"]
+strategy = "scrub_text"
+"#;
+        let policy = Policy::from_toml_str(policy_toml).unwrap();
+
+        let mut users_csv = String::from("id,email,birth_date\n");
+        let mut orders_jsonl = String::new();
+        for i in 1..=60 {
+            users_csv.push_str(&format!(
+                "{i},user{i}@private.example,198{}-05-12\n",
+                i % 10
+            ));
+            orders_jsonl.push_str(&format!(
+                "{{\"user_id\":{i},\"amount\":{},\"notes\":\"contact user{i}@private.example\"}}\n",
+                i * 10
+            ));
+        }
+
+        let run_with_jobs = |jobs: usize| -> (String, String) {
+            let mut anon = Anonymizer::new(
+                policy.clone(),
+                Some(test_salt()),
+                AnonymizeOptions {
+                    verify_unique: true,
+                    jobs: Some(jobs),
+                    batch_size: 16,
+                },
+            )
+            .unwrap();
+
+            let mut u_reader = create_reader(
+                Cursor::new(users_csv.clone().into_bytes()),
+                OutputFormat::Csv,
+            )
+            .unwrap();
+            let u_headers = anon
+                .resolve_csv_output_headers("users", u_reader.headers().unwrap())
+                .unwrap();
+            let u_buf = SharedBuf::default();
+            let u_writer =
+                create_dynamic_writer(u_buf.clone(), OutputFormat::Csv, u_headers, None).unwrap();
+            anon.anonymize_stream("users", u_reader.as_mut(), u_writer)
+                .unwrap();
+
+            let mut o_reader = create_reader(
+                Cursor::new(orders_jsonl.clone().into_bytes()),
+                OutputFormat::Jsonl,
+            )
+            .unwrap();
+            let o_buf = SharedBuf::default();
+            let o_writer =
+                create_dynamic_writer(o_buf.clone(), OutputFormat::Jsonl, Vec::new(), None)
+                    .unwrap();
+            anon.anonymize_stream("orders", o_reader.as_mut(), o_writer)
+                .unwrap();
+
+            (u_buf.into_string(), o_buf.into_string())
+        };
+
+        let (u1, o1) = run_with_jobs(1);
+        let (u4, o4) = run_with_jobs(4);
+
+        // Byte-for-byte determinism across thread counts
+        assert_eq!(u1, u4);
+        assert_eq!(o1, o4);
+
+        // Zero raw PII leaked
+        assert!(!u1.contains("private.example"));
+        assert!(!o1.contains("private.example"));
+        assert!(o1.contains("[REDACTED_EMAIL]"));
+
+        // Verify 100% cross-file referential integrity (CSV integer string == JSON integer)
+        let mut csv_ids = Vec::new();
+        let mut rdr = csv::Reader::from_reader(u1.as_bytes());
+        for row in rdr.records() {
+            csv_ids.push(row.unwrap()[0].to_string());
+        }
+        let jsonl_ids: Vec<String> = o1
+            .lines()
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).unwrap();
+                v["user_id"].as_i64().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(csv_ids, jsonl_ids);
+    }
+
+    #[test]
+    fn nested_json_object_and_array_fail_closed() {
+        let policy = Policy::from_toml_str(
+            r#"
+version = 1
+[columns."users.profile.email"]
+strategy = "pseudonymize"
+semantic = "email"
+[columns."users.profile.role"]
+strategy = "keep"
+"#,
+        )
+        .unwrap();
+
+        let mut anon = Anonymizer::new(
+            policy.clone(),
+            Some(test_salt()),
+            AnonymizeOptions::default(),
+        )
+        .unwrap();
+        let ok_jsonl = "{\"profile\":{\"email\":\"a@corp.io\",\"role\":\"admin\"}}\n";
+        let mut reader = create_reader(
+            Cursor::new(ok_jsonl.as_bytes().to_vec()),
+            OutputFormat::Jsonl,
+        )
+        .unwrap();
+        let out_buf = SharedBuf::default();
+        let writer =
+            create_dynamic_writer(out_buf.clone(), OutputFormat::Jsonl, Vec::new(), None).unwrap();
+        anon.anonymize_stream("users", reader.as_mut(), writer)
+            .unwrap();
+        let rendered = out_buf.into_string();
+        assert!(!rendered.contains("a@corp.io"));
+        assert!(rendered.contains("\"role\":\"admin\""));
+
+        // Array at nested dot-path must fail closed
+        let bad_jsonl = "{\"profile\":[{\"email\":\"a@corp.io\"}]}\n";
+        let mut bad_reader = create_reader(
+            Cursor::new(bad_jsonl.as_bytes().to_vec()),
+            OutputFormat::Jsonl,
+        )
+        .unwrap();
+        let bad_writer =
+            create_dynamic_writer(SharedBuf::default(), OutputFormat::Jsonl, Vec::new(), None)
+                .unwrap();
+        let err = anon
+            .anonymize_stream("users", bad_reader.as_mut(), bad_writer)
+            .unwrap_err();
+        assert!(matches!(err, MocksmithError::Anonymize { .. }));
+    }
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl SharedBuf {
+        fn into_string(self) -> String {
+            let bytes = self.0.lock().unwrap().clone();
+            String::from_utf8(bytes).unwrap()
+        }
+    }
+
+    impl std::io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+}

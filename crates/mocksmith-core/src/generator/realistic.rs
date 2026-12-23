@@ -184,6 +184,84 @@ fn days_in_month(year: i16, month: i8) -> i8 {
     }
 }
 
+pub(crate) fn generate_semantic_string(rng: &mut MockRng, semantic: SemanticKind) -> String {
+    match semantic {
+        SemanticKind::Email => {
+            let first = rng.choose(FIRST_NAMES).to_ascii_lowercase();
+            let last = rng.choose(LAST_NAMES).to_ascii_lowercase();
+            let num = rng.range_usize(1, 999);
+            let domain = rng.choose(SAFE_DOMAINS);
+            format!("{first}.{last}{num}@{domain}")
+        }
+        SemanticKind::FullName => {
+            format!("{} {}", rng.choose(FIRST_NAMES), rng.choose(LAST_NAMES))
+        }
+        SemanticKind::FirstName => (*rng.choose(FIRST_NAMES)).to_string(),
+        SemanticKind::LastName => (*rng.choose(LAST_NAMES)).to_string(),
+        SemanticKind::Username => {
+            let first = rng.choose(FIRST_NAMES).to_ascii_lowercase();
+            let num = rng.range_usize(10, 9999);
+            format!("{first}_{num}")
+        }
+        SemanticKind::Phone => {
+            let area = rng.range_usize(200, 989);
+            let mid = rng.range_usize(200, 999);
+            let tail = rng.range_usize(1000, 9999);
+            format!("+1-{area}-{mid}-{tail}")
+        }
+        SemanticKind::Uuid => generate_uuid(rng),
+        SemanticKind::IpV4 => {
+            // RFC 5737 TEST-NET-3 (203.0.113.0/24) safe documentation IPs
+            let host = rng.range_usize(1, 254);
+            format!("203.0.113.{host}")
+        }
+        SemanticKind::IpV6 => {
+            let a = rng.range_usize(0, 0xffff);
+            let b = rng.range_usize(1, 0xffff);
+            format!("2001:db8::{a:x}:{b:x}")
+        }
+        SemanticKind::Url => {
+            let domain = rng.choose(SAFE_DOMAINS);
+            let slug = rng.choose(WORDS);
+            let id = rng.range_usize(1, 9999);
+            format!("https://{domain}/{slug}/{id}")
+        }
+        SemanticKind::Hostname => (*rng.choose(SAFE_DOMAINS)).to_string(),
+        SemanticKind::Company => (*rng.choose(COMPANIES)).to_string(),
+        SemanticKind::City => (*rng.choose(CITIES)).to_string(),
+        SemanticKind::Country => (*rng.choose(COUNTRIES)).to_string(),
+        SemanticKind::PostalCode => format!("{:05}", rng.range_usize(10000, 99950)),
+        SemanticKind::StreetAddress => {
+            let num = rng.range_usize(100, 9999);
+            format!("{num} {}", rng.choose(STREETS))
+        }
+        SemanticKind::Date => generate_date(rng),
+        SemanticKind::DateTime => generate_datetime(rng),
+        SemanticKind::CreditCard => generate_luhn_test_card(rng),
+        SemanticKind::Ssn => {
+            let a = rng.range_usize(100, 665);
+            let b = rng.range_usize(10, 99);
+            let c = rng.range_usize(1000, 9999);
+            format!("{a:03}-{b:02}-{c:04}")
+        }
+        SemanticKind::SecretToken => {
+            let mut s = String::from("mock_tok_");
+            for _ in 0..20 {
+                let idx = rng.range_usize(0, 35);
+                let ch = if idx < 10 {
+                    (b'0' + idx as u8) as char
+                } else {
+                    (b'a' + (idx - 10) as u8) as char
+                };
+                s.push(ch);
+            }
+            s
+        }
+        SemanticKind::Currency => (*rng.choose(CURRENCIES)).to_string(),
+        SemanticKind::Identifier => format!("id_{:06}", rng.range_usize(1, 999_999)),
+    }
+}
+
 fn generate_string(
     rng: &mut MockRng,
     semantic: Option<SemanticKind>,
@@ -197,79 +275,7 @@ fn generate_string(
     }
 
     let raw = match semantic {
-        Some(SemanticKind::Email) => {
-            let first = rng.choose(FIRST_NAMES).to_ascii_lowercase();
-            let last = rng.choose(LAST_NAMES).to_ascii_lowercase();
-            let num = rng.range_usize(1, 999);
-            let domain = rng.choose(SAFE_DOMAINS);
-            format!("{first}.{last}{num}@{domain}")
-        }
-        Some(SemanticKind::FullName) => {
-            format!("{} {}", rng.choose(FIRST_NAMES), rng.choose(LAST_NAMES))
-        }
-        Some(SemanticKind::FirstName) => (*rng.choose(FIRST_NAMES)).to_string(),
-        Some(SemanticKind::LastName) => (*rng.choose(LAST_NAMES)).to_string(),
-        Some(SemanticKind::Username) => {
-            let first = rng.choose(FIRST_NAMES).to_ascii_lowercase();
-            let num = rng.range_usize(10, 9999);
-            format!("{first}_{num}")
-        }
-        Some(SemanticKind::Phone) => {
-            let area = rng.range_usize(200, 989);
-            let mid = rng.range_usize(200, 999);
-            let tail = rng.range_usize(1000, 9999);
-            format!("+1-{area}-{mid}-{tail}")
-        }
-        Some(SemanticKind::Uuid) => generate_uuid(rng),
-        Some(SemanticKind::IpV4) => {
-            // RFC 5737 TEST-NET-3 (203.0.113.0/24) safe documentation IPs
-            let host = rng.range_usize(1, 254);
-            format!("203.0.113.{host}")
-        }
-        Some(SemanticKind::IpV6) => {
-            let a = rng.range_usize(0, 0xffff);
-            let b = rng.range_usize(1, 0xffff);
-            format!("2001:db8::{a:x}:{b:x}")
-        }
-        Some(SemanticKind::Url) => {
-            let domain = rng.choose(SAFE_DOMAINS);
-            let slug = rng.choose(WORDS);
-            let id = rng.range_usize(1, 9999);
-            format!("https://{domain}/{slug}/{id}")
-        }
-        Some(SemanticKind::Hostname) => (*rng.choose(SAFE_DOMAINS)).to_string(),
-        Some(SemanticKind::Company) => (*rng.choose(COMPANIES)).to_string(),
-        Some(SemanticKind::City) => (*rng.choose(CITIES)).to_string(),
-        Some(SemanticKind::Country) => (*rng.choose(COUNTRIES)).to_string(),
-        Some(SemanticKind::PostalCode) => format!("{:05}", rng.range_usize(10000, 99950)),
-        Some(SemanticKind::StreetAddress) => {
-            let num = rng.range_usize(100, 9999);
-            format!("{num} {}", rng.choose(STREETS))
-        }
-        Some(SemanticKind::Date) => generate_date(rng),
-        Some(SemanticKind::DateTime) => generate_datetime(rng),
-        Some(SemanticKind::CreditCard) => generate_luhn_test_card(rng),
-        Some(SemanticKind::Ssn) => {
-            let a = rng.range_usize(100, 665);
-            let b = rng.range_usize(10, 99);
-            let c = rng.range_usize(1000, 9999);
-            format!("{a:03}-{b:02}-{c:04}")
-        }
-        Some(SemanticKind::SecretToken) => {
-            let mut s = String::from("mock_tok_");
-            for _ in 0..20 {
-                let idx = rng.range_usize(0, 35);
-                let ch = if idx < 10 {
-                    (b'0' + idx as u8) as char
-                } else {
-                    (b'a' + (idx - 10) as u8) as char
-                };
-                s.push(ch);
-            }
-            s
-        }
-        Some(SemanticKind::Currency) => (*rng.choose(CURRENCIES)).to_string(),
-        Some(SemanticKind::Identifier) => format!("id_{:06}", rng.range_usize(1, 999_999)),
+        Some(kind) => generate_semantic_string(rng, kind),
         None => {
             let w1 = rng.choose(WORDS);
             let w2 = rng.choose(WORDS);

@@ -1,5 +1,8 @@
 pub mod csv;
 pub mod json;
+pub mod reader;
+
+pub use reader::{RecordReader, create_reader};
 
 use std::io::Write;
 
@@ -81,6 +84,23 @@ pub fn create_writer<W: Write + 'static>(
         OutputFormat::Jsonl => Ok(Box::new(json::JsonlWriter::new(limited))),
         OutputFormat::Csv => Ok(Box::new(csv::CsvRecordWriter::new(
             limited, model, profile,
+        )?)),
+    }
+}
+
+/// Create a streaming [`RecordWriter`] using explicit CSV headers (used by `anonymize`).
+pub fn create_dynamic_writer<W: Write + 'static>(
+    writer: W,
+    format: OutputFormat,
+    headers: Vec<String>,
+    max_bytes: Option<u64>,
+) -> Result<Box<dyn RecordWriter>> {
+    let limited = LimitedWriter::new(writer, max_bytes);
+    match format {
+        OutputFormat::Json => Ok(Box::new(json::JsonArrayWriter::new(limited)?)),
+        OutputFormat::Jsonl => Ok(Box::new(json::JsonlWriter::new(limited))),
+        OutputFormat::Csv => Ok(Box::new(csv::CsvRecordWriter::with_headers(
+            limited, headers,
         )?)),
     }
 }

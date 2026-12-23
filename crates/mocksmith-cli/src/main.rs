@@ -11,7 +11,7 @@ use mocksmith_core::MocksmithError;
 #[command(
     name = "mocksmith",
     version,
-    about = "Schema-driven synthetic data generator, inspector, and validator."
+    about = "Schema-driven synthetic data generator, inspector, validator, and dataset anonymizer."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,6 +26,8 @@ enum Commands {
     Inspect(commands::inspect::InspectArgs),
     /// Validate JSON, JSONL, or CSV records against a JSON Schema.
     Validate(commands::validate::ValidateArgs),
+    /// Anonymize datasets using a fail-closed TOML policy or best-effort auto mode.
+    Anonymize(commands::anonymize::AnonymizeArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
         Commands::Generate(args) => commands::generate::run(args),
         Commands::Inspect(args) => commands::inspect::run(args),
         Commands::Validate(args) => commands::validate::run(args),
+        Commands::Anonymize(args) => commands::anonymize::run(args),
     };
 
     match result {
@@ -62,7 +65,7 @@ fn main() -> ExitCode {
 
 fn error_exit_code(err: &MocksmithError) -> u8 {
     match err {
-        MocksmithError::InvalidArgument(_) => 2,
+        MocksmithError::InvalidArgument(_) | MocksmithError::Policy(_) => 2,
         MocksmithError::SchemaParse { .. }
         | MocksmithError::UnsupportedKeyword { .. }
         | MocksmithError::UnresolvedRef { .. }
@@ -70,6 +73,7 @@ fn error_exit_code(err: &MocksmithError) -> u8 {
         | MocksmithError::InvalidRegex { .. } => 3,
         MocksmithError::ValidationFailed { .. } => 5,
         MocksmithError::Io(_)
+        | MocksmithError::Anonymize { .. }
         | MocksmithError::Generation(_)
         | MocksmithError::DataParse { .. }
         | MocksmithError::Csv(_)

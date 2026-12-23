@@ -27,15 +27,15 @@
 
 ---
 
-## Phase 2 — Dataset Anonymizer & Policy Engine (`v0.2.0`)
+## Phase 2 — Dataset Anonymizer & Policy Engine (`v0.2.0`) *(Done)*
 **Goal:** Streaming, format-preserving, cross-file dataset anonymization with honest security boundaries.
 
-- [ ] Fail-closed TOML policy parser (`policy.toml`, default `on_unmatched_column = "error"`) + `inspect --emit-policy`
-- [ ] `--salt-file` and `--salt-env` with minimum 32-byte entropy enforcement
-- [ ] Canonical value normalization (`uuid`, `integer`, `string` + `case_fold`) before HMAC-SHA256
-- [ ] Keyed `ChaCha20Rng` pseudonymizer + `--verify-unique` collision guard for PK/unique columns
-- [ ] Free-text inline PII scrubbing (`scrub_text`), masking, and date/IP generalization
-- [ ] Multi-file `--alias` resolution, `--dry-run`, streaming I/O, and Rayon parallelism
+- [x] Fail-closed TOML policy parser (`policy.toml`, default `on_unmatched_column = "error"`, `deny_unknown_fields`) + `inspect --emit-policy`
+- [x] `--salt-file` and `--salt-env` with minimum 32-byte + distinct-byte entropy enforcement and zeroized `Salt`
+- [x] Strict canonical value normalization (`uuid`, `integer`, `string` + `case_fold`) before domain-separated HMAC-SHA256
+- [x] Keyed `ChaCha20Rng` pseudonymizer + salted hash-only `--verify-unique` collision guard for PK/unique columns
+- [x] Free-text inline PII scrubbing (`scrub_text`), masking (short-value safe), and date/IP/postal/numeric generalization
+- [x] Multi-file `--alias` resolution, `--dry-run`, `--auto`, atomic temp-file writes, streaming I/O, and deterministic Rayon parallelism
 
 ---
 
