@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "mocksmith-py"
+description = "Python native bindings for mocksmith (PyO3 + maturin)."
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jasonli0226/mocksmith"
+authors = ["Jason Li"]
+
+[lib]
+name = "_mocksmith"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+indexmap = "2"
+mocksmith-core = { path = "../../crates/mocksmith-core" }
+pyo3 = { version = "0.24", features = ["abi3-py39"] }
+serde_json = { version = "1", features = ["preserve_order"] }

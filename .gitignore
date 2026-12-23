@@ -1,7 +1,24 @@
 # Rust build artifacts
 /target/
+bindings/*/target/
 **/*.rs.bk
 *.pdb
+
+# Python binding build & test artifacts
+.venv/
+bindings/python/.venv/
+bindings/python/target/
+bindings/python/python/mocksmith/*.so
+bindings/python/python/mocksmith/*.pyd
+bindings/python/dist/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node.js binding build & test artifacts
+bindings/node/node_modules/
+bindings/node/*.node
+bindings/node/target/
 
 # Local secrets, agent session logs & test outputs
 .env
