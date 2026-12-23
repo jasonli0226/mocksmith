@@ -1,12 +1,15 @@
 [package]
 name = "mocksmith-cli"
-description = "CLI for mocksmith: schema-driven mock data generation, inspection, and validation."
+description = "CLI for mocksmith: schema-driven mock data generation, inspection, validation, and dataset anonymization."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "../../README.md"
+keywords = ["mock-data", "synthetic-data", "anonymizer", "cli", "pii"]
+categories = ["command-line-utilities", "development-tools::testing"]
 
 [[bin]]
 name = "mocksmith"

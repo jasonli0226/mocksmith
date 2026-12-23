@@ -135,6 +135,7 @@ mocksmith inspect <INPUT...> \
   [--report-file <PATH>]
 ```
 
+* **CSV null & whitespace handling:** `inspect` trims CSV cells before checking for emptiness (so whitespace-only cells such as `"   "` count as null during statistical profiling), while `validate` and `anonymize` treat only empty cells (`""`) as null so exact whitespace string values are preserved. All three preserve literal `"null"`/`"NULL"` strings and reject duplicate CSV header names.
 * **Privacy rule:** Raw values (including low-cardinality enum values) are **never** printed by default—only counts and cardinality (`distinct_count`, `distinct_ratio`). `--show-top-values` explicitly opts into displaying top values **only for columns with `detected_pii == null`**.
 * **`--fail-on-pii`:** Exits with code `4` if any column triggers a PII detector above threshold.
 * **Primary output:** `--json` writes the versioned inspection payload (`report_version: "1"`) to `stdout`.
@@ -210,7 +211,7 @@ mocksmith validate \
 
 ---
 
-### 4. `mocksmith anonymize` *(Phase 2)*
+### 4. `mocksmith anonymize`
 Transform real datasets into safe, format-preserving synthetic mirrors.
 
 ```bash
@@ -230,7 +231,7 @@ mocksmith anonymize <INPUT...> \
   [--report-file <PATH>]
 ```
 
-* `--format` selects the **output** format (`auto` preserves each input's format). Parquet support is planned for Phase 3.
+* `--format` selects the **output** format (`auto` preserves each input's format). Parquet support is planned for a future release.
 
 #### Multi-File Disambiguation Rules
 * Policy column prefixes (e.g., `"users.email"`) resolve to each input's **filename stem** (e.g., `users.csv` → `users`), or an explicit `--alias users=prod_users.csv` override.
@@ -242,7 +243,7 @@ mocksmith anonymize <INPUT...> \
 
 ---
 
-## Policy File Format (`policy.toml`, Phase 2)
+## Policy File Format (`policy.toml`)
 
 ```toml
 version = 1

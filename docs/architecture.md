@@ -1,6 +1,6 @@
 # Architecture & Design
 
-`mocksmith` is designed as a **standalone, pure-Rust data engine** (`mocksmith-core`) wrapped by a fast CLI (`mocksmith-cli`), with clean seams for future `PyO3`, `NAPI-RS`, and `WASM` bindings.
+`mocksmith` is designed as a **standalone, pure-Rust data engine** (`mocksmith-core`) wrapped by a fast CLI (`mocksmith-cli`) and native Python (`PyO3`) and Node.js (`NAPI-RS`) bindings.
 
 ---
 
@@ -20,13 +20,14 @@
 ┌───────────────────────────┐
 │        Schema Inputs      │
 │  • JSON Schema (Draft 7+) │
+│  • OpenAPI 3.0 / 3.1      │
+│  • SQL DDL (4 dialects)   │
 │  • Sample Data Inference  │
-│  • OpenAPI / SQL (Ph. 3)  │
 └─────────────┬─────────────┘
               │ Parse / Infer
               ▼
 ┌───────────────────────────┐     ┌────────────────────────────┐
-│  Structural Schema IR     │     │ InferenceStats / GenHints  │
+│  Structural Schema IR     │     │ DatasetStats / GenHints    │
 │  • Models & Field Types   │     │ (Optional, separate layer) │
 │  • Constraints & Formats  │     │ • Empirical null_ratio     │
 │  • Semantic & PII Tags    │     │ • Min/Max & Cardinality    │
@@ -36,15 +37,15 @@
                               ▼
               ┌───────────────────────────────┐
               │       Execution Engines       │
-              │  • Generator (SeedSource)     │
+              │  • Generator (single & FK)    │
               │  • Validator (IR -> Violations)│
-              │  • Anonymizer (Phase 2)       │
+              │  • Anonymizer (HMAC + Policy) │
               └───────────────┬───────────────┘
                               ▼
               ┌───────────────────────────────┐
               │         Output Writers        │
-              │  JSON · JSONL · CSV           │
-              │  SQL INSERT · Parquet (Ph. 3) │
+              │  JSON · JSONL · CSV · SQL     │
+              │  (Parquet planned)            │
               └───────────────────────────────┘
 ```
 
@@ -126,18 +127,18 @@ pub enum SeedSource {
     /// Fast deterministic seeding for synthetic fixtures (ChaCha8Rng::seed_from_u64).
     /// Explicitly NOT cryptographic — intended for repeatable tests and mock data.
     Seeded(u64),
-    /// 256-bit keyed seed derived via HMAC-SHA256 for Phase 2 pseudonymization
+    /// 256-bit keyed seed derived via HMAC-SHA256 for dataset pseudonymization
     /// (drives full-round ChaCha20Rng::from_seed).
     Keyed([u8; 32]),
 }
 ```
 
-### Cross-File Pseudonymization (Phase 2)
+### Cross-File Pseudonymization
 
 #### 4.1 Canonical Normalization (Required for Cross-File Joins)
 Cross-file joins break if CSV represents an integer as `"42"`, JSON as `42`, or emails differ in whitespace/case. Before computing HMAC, every input value in a namespace is normalized according to its declared canonical type:
 * `string` / `identifier`: trim leading/trailing ASCII whitespace; optional `case_fold = true` (default `true` for emails/UUIDs, `false` for opaque case-sensitive IDs).
-* `integer`: parse to canonical base-10 signed integer string (`"42"`, rejecting `42.5` or normalizing `42.0` if configured).
+* `integer`: parse to canonical base-10 signed integer string (`"42"`, strictly rejecting fractional numbers such as `42.5` or `42.0` across all formats).
 * `uuid`: lowercase hyphenated RFC 4122 representation (`550e8400-e29b-41d4-a716-446655440000`).
 
 The keyed seed is then derived as:
@@ -175,7 +176,7 @@ Sampling from a finite dictionary (e.g., 500 first names × 500 last names) via 
 
 | Profile | Goal | Behavior |
 | :--- | :--- | :--- |
-| `realistic` (default) | Prototyping, demos, benchmarks | Curated plausible values respecting constraints & semantic hints; sequential `unique` enforcement in Phase 1. |
+| `realistic` (default) | Prototyping, demos, benchmarks | Curated plausible values respecting constraints & semantic hints with sequential `unique` enforcement. |
 | `edge-cases` | Unit/integration & fuzz testing | Systematically iterates boundary values per field (`min`/`max`, `0`, `-1`, `""`, max-length strings, Unicode/emoji, CSV/JSON quotes & newlines, `null` when nullable, empty arrays, leap-day/DST timestamps). |
 | `minimal` | Fast smoke tests | Smallest valid payload containing only `required` fields and minimal constraint-satisfying values. |
 
@@ -189,14 +190,19 @@ mocksmith/
 ├── crates/
 │   ├── mocksmith-core/
 │   │   ├── error.rs            # Typed MocksmithError (scrubbed messages)
-│   │   ├── ir.rs               # Structural SchemaGraph, ModelSchema, FieldSchema, Constraints
-│   │   ├── stats.rs            # InferenceStats & ColumnStats (separate from IR)
+│   │   ├── ir.rs               # Structural SchemaGraph, ModelSchema, FieldSchema, Relation, Constraints
+│   │   ├── stats.rs            # DatasetStats & ColumnStats (separate from IR)
 │   │   ├── semantic.rs         # Column-name & value-pattern semantic/PII heuristics
-│   │   ├── parsers/            # json_schema, infer (Phase 3: openapi, sql_ddl)
-│   │   ├── gen/                # SeedSource, data, realistic, edge_cases
+│   │   ├── parsers/            # json_schema, openapi, sql_ddl, infer
+│   │   ├── generator/          # SeedSource, data, realistic, edge_cases, relational
+│   │   ├── anonymize/          # policy, crypto (Salt, CollisionGuard), transforms, Rayon stream
 │   │   ├── validate.rs         # Structural & constraint validator
-│   │   └── io/                 # json, jsonl, csv (Phase 3: sql, parquet)
+│   │   └── io/                 # json, jsonl, csv, sql, reader
 │   └── mocksmith-cli/
 │       └── ...                 # clap v4 CLI, stdin/stdout streaming, versioned JSON reports
-└── bindings/                   # Phase 3+: mocksmith-py (PyO3), mocksmith-js (NAPI-RS/WASM)
+├── bindings/
+│   ├── python/                 # PyO3 + maturin (abi3-py39) native package + .pyi stubs
+│   └── node/                   # NAPI-RS native addon + auto-generated index.d.ts
+└── skills/
+    └── mocksmith/              # Official Agent Skill (SKILL.md, REFERENCE.md, EXAMPLES.md)
 ```
