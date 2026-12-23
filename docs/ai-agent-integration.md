@@ -84,6 +84,6 @@ mocksmith anonymize \
 
 ---
 
-## Future Integration Targets
-* **Agent Skill (`SKILL.md`):** Concise skill teaching coding agents when and how to invoke `mocksmith`.
-* **Optional MCP Server (`mocksmith-mcp`):** Expose `inspect_dataset`, `generate_fixtures`, and `validate_dataset` as native MCP tools with strict path allowlists.
+## Agent Skill & Future Targets
+* **Official Agent Skill (`skills/mocksmith/`):** Ready-to-install `SKILL.md` (<100 lines) with progressive-disclosure `REFERENCE.md` and `EXAMPLES.md` teaching coding and data agents when and how to invoke `mocksmith`.
+* **Optional MCP Server (`mocksmith-mcp`, planned):** Expose `inspect_dataset`, `generate_fixtures`, and `validate_dataset` as native MCP tools with strict path allowlists.
