@@ -9,9 +9,7 @@ use serde_json::{Map, Value};
 use crate::anonymize::crypto::{CollisionGuard, CollisionQuery, Salt, normalize_value};
 use crate::anonymize::policy::{OnParseError, Policy, ResolvedRule, Strategy};
 use crate::error::{MocksmithError, Result};
-use crate::io::{
-    OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader,
-};
+use crate::io::{OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader};
 
 pub const DEFAULT_BATCH_SIZE: usize = 1024;
 
@@ -295,7 +293,10 @@ impl Anonymizer {
             ));
         }
 
-        let mut reader = create_reader(std::io::Cursor::new(content.as_bytes().to_vec()), input_format)?;
+        let mut reader = create_reader(
+            std::io::Cursor::new(content.as_bytes().to_vec()),
+            input_format,
+        )?;
         let mut buffered_first_batch: Option<Vec<Value>> = None;
 
         let csv_headers = if output_format == OutputFormat::Csv {
