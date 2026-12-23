@@ -1,0 +1,20 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Keep Cargo.lock for binary workspaces; uncomment if library-only
+# Cargo.lock
+
+# Local secrets & test outputs
+.env
+.env.*
+tmp_safe/
+*.local.toml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
