@@ -27,6 +27,7 @@ pub use ir::{
     SchemaGraph, SemanticKind,
 };
 pub use parsers::infer::InferOptions;
+pub use parsers::sql_ddl::{SqlDialect, SqlParseResult};
 pub use parsers::{LoadSchemaOptions, LoadedSchema, SchemaInputFormat};
 pub use stats::{ColumnStats, DatasetStats, GenerationHints, RecommendedAction, ValueCount};
 pub use validate::{Violation, validate_record};
@@ -40,6 +41,11 @@ impl SchemaGraph {
     /// Convenience helper to parse an OpenAPI 3.0/3.1 document (JSON or YAML) into a [`SchemaGraph`].
     pub fn from_openapi_str(input: &str, component: Option<&str>) -> Result<Self> {
         parsers::openapi::parse_openapi_str(input, component)
+    }
+
+    /// Convenience helper to parse a SQL DDL script into a relational [`SchemaGraph`].
+    pub fn from_sql_ddl_str(input: &str, dialect: SqlDialect) -> Result<SqlParseResult> {
+        parsers::sql_ddl::parse_sql_ddl_str(input, dialect)
     }
 }
 

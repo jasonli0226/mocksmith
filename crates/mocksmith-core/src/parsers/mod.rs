@@ -1,11 +1,13 @@
 pub mod infer;
 pub mod json_schema;
 pub mod openapi;
+pub mod sql_ddl;
 
 use std::path::Path;
 
 use crate::error::{MocksmithError, Result};
 use crate::ir::SchemaGraph;
+use crate::parsers::sql_ddl::SqlDialect;
 use crate::stats::DatasetStats;
 
 /// Supported input formats for `generate --schema`, `validate --schema`, and `inspect`.
@@ -14,6 +16,7 @@ pub enum SchemaInputFormat {
     Auto,
     JsonSchema,
     OpenApi,
+    Sql,
     Csv,
     Json,
     Jsonl,
@@ -30,6 +33,7 @@ impl SchemaInputFormat {
                 match ext.to_ascii_lowercase().as_str() {
                     "csv" => return Self::Csv,
                     "jsonl" | "ndjson" => return Self::Jsonl,
+                    "sql" | "ddl" => return Self::Sql,
                     "yaml" | "yml" => return sniff_yaml_kind(content_hint),
                     "json" => {
                         let sniffed = sniff_json_kind(content_hint);
@@ -74,9 +78,27 @@ fn sniff_content(content: &str) -> SchemaInputFormat {
         sniff_json_kind(trimmed)
     } else if trimmed.starts_with("openapi:") || trimmed.starts_with("swagger:") {
         SchemaInputFormat::OpenApi
+    } else if looks_like_sql_ddl(trimmed) {
+        SchemaInputFormat::Sql
     } else {
         SchemaInputFormat::Csv
     }
+}
+
+fn looks_like_sql_ddl(content: &str) -> bool {
+    for line in content.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("--") {
+            continue;
+        }
+        let upper = t.to_ascii_uppercase();
+        return upper.starts_with("CREATE ")
+            || upper.starts_with("ALTER TABLE ")
+            || upper.starts_with("DROP TABLE ")
+            || upper.starts_with("BEGIN")
+            || upper.starts_with("PRAGMA ");
+    }
+    false
 }
 
 fn looks_like_json_schema_obj(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
@@ -122,11 +144,12 @@ fn sniff_json_kind(trimmed: &str) -> SchemaInputFormat {
     SchemaInputFormat::Jsonl
 }
 
-/// Extra parsing options when loading schemas (OpenAPI component, etc.).
+/// Extra parsing options when loading schemas (OpenAPI component, SQL dialect, etc.).
 #[derive(Debug, Clone, Default)]
 pub struct LoadSchemaOptions<'a> {
     pub infer: infer::InferOptions,
     pub component: Option<&'a str>,
+    pub sql_dialect: SqlDialect,
 }
 
 /// Result of loading a schema or inferring from a sample file.
@@ -153,6 +176,7 @@ pub fn load_schema(
         &LoadSchemaOptions {
             infer: infer_options.clone(),
             component: None,
+            sql_dialect: SqlDialect::Generic,
         },
     )?;
     Ok((loaded.graph, loaded.stats))
@@ -193,6 +217,15 @@ pub fn load_schema_with_options(
                 stats: None,
                 resolved_format: resolved,
                 warnings: Vec::new(),
+            })
+        }
+        SchemaInputFormat::Sql => {
+            let parsed = sql_ddl::parse_sql_ddl_str(content, options.sql_dialect)?;
+            Ok(LoadedSchema {
+                graph: parsed.graph,
+                stats: None,
+                resolved_format: resolved,
+                warnings: parsed.warnings,
             })
         }
         SchemaInputFormat::Csv => {
@@ -276,6 +309,7 @@ properties:
         let opts = LoadSchemaOptions {
             infer: infer::InferOptions::default(),
             component: Some("User"),
+            sql_dialect: SqlDialect::Generic,
         };
         let err = load_schema_with_options(
             schema,
