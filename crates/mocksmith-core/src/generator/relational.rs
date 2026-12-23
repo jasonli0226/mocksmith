@@ -30,6 +30,12 @@ pub struct RelationalGenerateOptions {
     pub validate: bool,
 }
 
+impl RelationalGenerateOptions {
+    pub fn set_table_row(&mut self, table: impl Into<String>, rows: usize) {
+        self.table_rows.insert(table.into(), rows);
+    }
+}
+
 impl Default for RelationalGenerateOptions {
     fn default() -> Self {
         Self {

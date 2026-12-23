@@ -6,11 +6,31 @@ use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
 use mocksmith_core::{
-    FieldType, MocksmithError, ModelSchema, SchemaGraph, Violation, validate_record,
+    FieldType, InferOptions, LoadSchemaOptions, MocksmithError, ModelSchema, SchemaInputFormat,
+    SqlDialect, Violation, parsers, validate_record,
 };
 
 use crate::ExitStatus;
 use crate::commands::read_text_input;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ValidateSchemaType {
+    #[default]
+    Auto,
+    JsonSchema,
+    #[value(name = "openapi")]
+    OpenApi,
+}
+
+impl From<ValidateSchemaType> for SchemaInputFormat {
+    fn from(value: ValidateSchemaType) -> Self {
+        match value {
+            ValidateSchemaType::Auto => Self::Auto,
+            ValidateSchemaType::JsonSchema => Self::JsonSchema,
+            ValidateSchemaType::OpenApi => Self::OpenApi,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum DataFormat {
@@ -23,9 +43,17 @@ pub enum DataFormat {
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
-    /// Path to JSON Schema file, or '-' for stdin.
+    /// Path to JSON Schema or OpenAPI 3.0/3.1 file, or '-' for stdin.
     #[arg(short, long)]
     pub schema: String,
+
+    /// Explicit schema input type (default: auto-detect JSON Schema vs OpenAPI).
+    #[arg(long, value_enum, default_value_t = ValidateSchemaType::Auto)]
+    pub schema_type: ValidateSchemaType,
+
+    /// OpenAPI 3.0/3.1 component schema name under #/components/schemas/<NAME>.
+    #[arg(long)]
+    pub component: Option<String>,
 
     /// Path to dataset file (JSON, JSONL, or CSV), or '-' for stdin.
     pub input: String,
@@ -60,8 +88,33 @@ pub fn run(args: ValidateArgs) -> std::result::Result<ExitStatus, MocksmithError
         ));
     }
 
-    let (schema_text, _) = read_text_input(&args.schema)?;
-    let schema = SchemaGraph::from_json_schema_str(&schema_text)?;
+    let (schema_text, schema_path) = read_text_input(&args.schema)?;
+    let requested_fmt: SchemaInputFormat = args.schema_type.into();
+    let resolved_fmt = requested_fmt.resolve(schema_path, &schema_text);
+    let schema = match resolved_fmt {
+        SchemaInputFormat::JsonSchema | SchemaInputFormat::OpenApi => {
+            parsers::load_schema_with_options(
+                &schema_text,
+                resolved_fmt,
+                schema_path,
+                &LoadSchemaOptions {
+                    infer: InferOptions::default(),
+                    component: args.component.as_deref(),
+                    sql_dialect: SqlDialect::Generic,
+                },
+            )?
+            .graph
+        }
+        _ => {
+            if args.component.is_some() {
+                return Err(MocksmithError::InvalidArgument(
+                    "--component is only supported for OpenAPI 3.0/3.1 schemas".to_string(),
+                ));
+            }
+            // Fall back to strict JSON Schema parse for unambiguous error reporting
+            mocksmith_core::SchemaGraph::from_json_schema_str(&schema_text)?
+        }
+    };
     let root_model = schema.root()?;
 
     let (data_text, data_path) = read_text_input(&args.input)?;

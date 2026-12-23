@@ -1,18 +1,22 @@
-use std::fs::File;
+use std::collections::HashSet;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
 use serde_json::json;
+use tempfile::NamedTempFile;
 
 use mocksmith_core::{
-    GenerateOptions, Generator, InferOptions, MocksmithError, OutputFormat, Profile, SeedSource,
-    create_writer, parsers, validate_record,
+    GenerateOptions, Generator, InferOptions, LoadSchemaOptions, MocksmithError,
+    MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, Profile, RecordWriter,
+    RelationalGenerateOptions, SchemaGraph, SchemaInputFormat, SeedSource, SqlDialect,
+    SqlWriterOptions, Violation, create_writer_with_sql, parsers, resolve_table_name_in_schema,
+    stream_relational, validate_record, validate_safe_output_stem,
 };
 
 use crate::ExitStatus;
-use crate::commands::{CliSchemaType, read_text_input};
+use crate::commands::{CliSchemaType, CliSqlDialect, create_sibling_temp, read_text_input};
 use crate::report::{CommandReport, ReportFormat, ReportMetrics, ValidationSummary};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -39,6 +43,7 @@ pub enum CliOutputFormat {
     #[default]
     Jsonl,
     Csv,
+    Sql,
 }
 
 impl From<CliOutputFormat> for OutputFormat {
@@ -47,6 +52,18 @@ impl From<CliOutputFormat> for OutputFormat {
             CliOutputFormat::Json => Self::Json,
             CliOutputFormat::Jsonl => Self::Jsonl,
             CliOutputFormat::Csv => Self::Csv,
+            CliOutputFormat::Sql => Self::Sql,
+        }
+    }
+}
+
+impl CliOutputFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Jsonl => "jsonl",
+            Self::Csv => "csv",
+            Self::Sql => "sql",
         }
     }
 }
@@ -61,11 +78,23 @@ pub struct GenerateArgs {
     #[arg(long, value_enum, default_value_t = CliSchemaType::Auto)]
     pub schema_type: CliSchemaType,
 
+    /// OpenAPI 3.0/3.1 component schema name under #/components/schemas/<NAME>.
+    #[arg(long)]
+    pub component: Option<String>,
+
+    /// Select a single table from a multi-table SQL schema, or override SQL table name on single-model --format sql.
+    #[arg(long)]
+    pub table: Option<String>,
+
+    /// Per-table row count overrides for SQL DDL schemas (repeatable: TABLE=N).
+    #[arg(long = "table-rows")]
+    pub table_rows: Vec<String>,
+
     /// Number of records to generate (defaults to 10, or full boundary suite for edge-cases).
     #[arg(short = 'n', long)]
     pub rows: Option<usize>,
 
-    /// Safety cap on maximum generated rows (0 disables cap).
+    /// Safety cap on maximum total generated rows across all tables (0 disables cap).
     #[arg(long, default_value_t = 1_000_000)]
     pub max_rows: usize,
 
@@ -85,11 +114,23 @@ pub struct GenerateArgs {
     #[arg(short, long, value_enum, default_value_t = CliOutputFormat::Jsonl)]
     pub format: CliOutputFormat,
 
-    /// Destination file path (defaults to stdout).
+    /// SQL dialect used for SQL DDL parsing and SQL INSERT quoting/escaping.
+    #[arg(long, value_enum, default_value_t = CliSqlDialect::Generic)]
+    pub sql_dialect: CliSqlDialect,
+
+    /// Number of rows per SQL INSERT statement (default: 1).
+    #[arg(long, default_value_t = 1)]
+    pub sql_batch_size: usize,
+
+    /// Destination file path (defaults to stdout; mutually exclusive with --out-dir).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 
-    /// Validate every generated record against the parsed schema IR.
+    /// Destination directory for multi-table per-table files (mutually exclusive with --output and --table).
+    #[arg(long)]
+    pub out_dir: Option<PathBuf>,
+
+    /// Validate every generated record against the parsed schema IR (plus FK/PK integrity for SQL schemas).
     #[arg(long)]
     pub validate: bool,
 
@@ -102,25 +143,163 @@ pub struct GenerateArgs {
     pub report_file: Option<PathBuf>,
 }
 
+struct GenerationOutcome {
+    rows_emitted: u64,
+    bytes_written: u64,
+    violation_count: usize,
+    sample_violations: Vec<Violation>,
+    resolved_options: serde_json::Value,
+}
+
 pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError> {
     let start = Instant::now();
+
+    if args.output.is_some() && args.out_dir.is_some() {
+        return Err(MocksmithError::InvalidArgument(
+            "--output and --out-dir are mutually exclusive".to_string(),
+        ));
+    }
+    if args.table.is_some() && args.out_dir.is_some() {
+        return Err(MocksmithError::InvalidArgument(
+            "--table and --out-dir are mutually exclusive".to_string(),
+        ));
+    }
+    if args.sql_batch_size == 0 {
+        return Err(MocksmithError::InvalidArgument(
+            "--sql-batch-size must be at least 1".to_string(),
+        ));
+    }
+
+    let sql_dialect: SqlDialect = args.sql_dialect.into();
     let (content, path_opt) = read_text_input(&args.schema)?;
-    let (schema, inferred_stats) = parsers::load_schema(
+    let loaded = parsers::load_schema_with_options(
         &content,
         args.schema_type.into(),
         path_opt,
-        &InferOptions::default(),
+        &LoadSchemaOptions {
+            infer: InferOptions::default(),
+            component: args.component.as_deref(),
+            sql_dialect,
+        },
     )?;
+
+    if !args.table_rows.is_empty() && loaded.resolved_format != SchemaInputFormat::Sql {
+        return Err(MocksmithError::InvalidArgument(
+            "--table-rows is only supported for SQL DDL schemas".to_string(),
+        ));
+    }
 
     let seed_was_default = args.seed.is_none();
     let seed = args.seed.unwrap_or(42);
     let profile: Profile = args.profile.into();
     let output_format: OutputFormat = args.format.into();
 
+    let outcome = if loaded.resolved_format == SchemaInputFormat::Sql || loaded.graph.is_multi_model()
+    {
+        run_relational(
+            &args,
+            &loaded.graph,
+            seed,
+            seed_was_default,
+            profile,
+            output_format,
+            sql_dialect,
+        )?
+    } else {
+        if args.out_dir.is_some() {
+            return Err(MocksmithError::InvalidArgument(
+                "--out-dir is only supported for SQL / multi-table schemas (use --output for single-model schemas)".to_string(),
+            ));
+        }
+        if args.table.is_some() && output_format != OutputFormat::Sql {
+            return Err(MocksmithError::InvalidArgument(
+                "--table on a single-model schema is only valid with --format sql".to_string(),
+            ));
+        }
+        run_single_model(
+            &args,
+            &loaded.graph,
+            loaded.stats.as_ref(),
+            seed,
+            seed_was_default,
+            profile,
+            output_format,
+            sql_dialect,
+        )?
+    };
+
+    let duration_ms = start.elapsed().as_millis() as u64;
+
+    let mut warnings = loaded.warnings;
+    if seed_was_default {
+        warnings.push("using default --seed 42; pass --seed explicitly for clarity".to_string());
+    }
+
+    let status = if args.validate && outcome.violation_count > 0 {
+        "validation_failed"
+    } else {
+        "ok"
+    };
+
+    if args.validate
+        && outcome.violation_count > 0
+        && args.report == ReportFormat::None
+        && args.report_file.is_none()
+    {
+        eprintln!(
+            "validation failed: {} violation(s) (showing first {}):",
+            outcome.violation_count,
+            outcome.sample_violations.len()
+        );
+        for v in &outcome.sample_violations {
+            eprintln!(
+                "  record {} [{}] ({}): {}",
+                v.record_index, v.pointer, v.rule, v.message
+            );
+        }
+    }
+
+    let report = CommandReport {
+        report_version: "1",
+        command: "generate",
+        status,
+        resolved_options: Some(outcome.resolved_options),
+        metrics: ReportMetrics {
+            rows_emitted: outcome.rows_emitted,
+            bytes_written: outcome.bytes_written,
+            duration_ms,
+        },
+        validation: Some(ValidationSummary {
+            enabled: args.validate,
+            violations: outcome.violation_count,
+            sample_violations: outcome.sample_violations,
+        }),
+        warnings,
+    };
+    report.write(args.report, args.report_file.as_deref())?;
+
+    if args.validate && outcome.violation_count > 0 {
+        Ok(ExitStatus::ValidationFailed)
+    } else {
+        Ok(ExitStatus::Ok)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_single_model(
+    args: &GenerateArgs,
+    schema: &SchemaGraph,
+    inferred_stats: Option<&mocksmith_core::DatasetStats>,
+    seed: u64,
+    seed_was_default: bool,
+    profile: Profile,
+    output_format: OutputFormat,
+    sql_dialect: SqlDialect,
+) -> std::result::Result<GenerationOutcome, MocksmithError> {
     let mut options = GenerateOptions::default()
         .seed_source(SeedSource::Seeded(seed))
         .profile(profile);
-    if let Some(stats) = &inferred_stats {
+    if let Some(stats) = inferred_stats {
         options = options.hints(stats.to_generation_hints());
     }
 
@@ -140,11 +319,24 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     }
 
     let model = generator.model().clone();
-    let writer: Box<dyn Write> = match &args.output {
-        Some(path) => Box::new(BufWriter::new(File::create(path)?)),
-        None => Box::new(BufWriter::new(std::io::stdout())),
+    let sql_options = SqlWriterOptions {
+        table_name: args.table.clone(),
+        dialect: sql_dialect,
+        batch_size: args.sql_batch_size,
     };
-    let mut record_writer = create_writer(writer, output_format, &model, profile, args.max_bytes)?;
+
+    let (writer, temp_opt): (Box<dyn Write>, Option<(NamedTempFile, PathBuf)>) = match &args.output
+    {
+        Some(path) => {
+            let temp = create_sibling_temp(path)?;
+            let cloned = temp.as_file().try_clone()?;
+            (Box::new(BufWriter::new(cloned)), Some((temp, path.clone())))
+        }
+        None => (Box::new(BufWriter::new(std::io::stdout())), None),
+    };
+
+    let mut record_writer =
+        create_writer_with_sql(writer, output_format, &model, profile, args.max_bytes, &sql_options)?;
 
     const MAX_SAMPLE_VIOLATIONS: usize = 20;
     let mut violation_count = 0usize;
@@ -152,7 +344,7 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     for idx in 0..rows_to_emit {
         let record = generator.next_record()?;
         if args.validate {
-            let viols = validate_record(&record, &schema, idx);
+            let viols = validate_record(&record, schema, idx);
             violation_count += viols.len();
             for v in viols {
                 if sample_violations.len() < MAX_SAMPLE_VIOLATIONS {
@@ -164,64 +356,331 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     }
 
     let bytes_written = record_writer.finish()?;
-    let duration_ms = start.elapsed().as_millis() as u64;
-
-    let mut warnings = Vec::new();
-    if seed_was_default {
-        warnings.push("using default --seed 42; pass --seed explicitly for clarity".to_string());
+    if let Some((temp, dest)) = temp_opt {
+        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
     }
 
-    let status = if args.validate && violation_count > 0 {
-        "validation_failed"
-    } else {
-        "ok"
-    };
-
-    if args.validate
-        && violation_count > 0
-        && args.report == ReportFormat::None
-        && args.report_file.is_none()
-    {
-        eprintln!(
-            "validation failed: {violation_count} violation(s) (showing first {}):",
-            sample_violations.len()
-        );
-        for v in &sample_violations {
-            eprintln!(
-                "  record {} [{}] ({}): {}",
-                v.record_index, v.pointer, v.rule, v.message
-            );
+    let mut resolved = json!({
+        "seed": seed,
+        "seed_was_default": seed_was_default,
+        "profile": profile,
+        "rows_requested": rows_to_emit,
+        "format": output_format,
+    });
+    if let Some(map) = resolved.as_object_mut() {
+        if let Some(comp) = &args.component {
+            map.insert("component".to_string(), json!(comp));
+        }
+        if output_format == OutputFormat::Sql {
+            map.insert("sql_dialect".to_string(), json!(sql_dialect));
         }
     }
 
-    let report = CommandReport {
-        report_version: "1",
-        command: "generate",
-        status,
-        resolved_options: Some(json!({
-            "seed": seed,
-            "seed_was_default": seed_was_default,
-            "profile": profile,
-            "rows_requested": rows_to_emit,
-            "format": output_format,
-        })),
-        metrics: ReportMetrics {
-            rows_emitted: rows_to_emit as u64,
-            bytes_written,
-            duration_ms,
-        },
-        validation: Some(ValidationSummary {
-            enabled: args.validate,
-            violations: violation_count,
-            sample_violations,
-        }),
-        warnings,
-    };
-    report.write(args.report, args.report_file.as_deref())?;
+    Ok(GenerationOutcome {
+        rows_emitted: rows_to_emit as u64,
+        bytes_written,
+        violation_count,
+        sample_violations,
+        resolved_options: resolved,
+    })
+}
 
-    if args.validate && violation_count > 0 {
-        Ok(ExitStatus::ValidationFailed)
-    } else {
-        Ok(ExitStatus::Ok)
+#[allow(clippy::too_many_arguments)]
+fn run_relational(
+    args: &GenerateArgs,
+    schema: &SchemaGraph,
+    seed: u64,
+    seed_was_default: bool,
+    profile: Profile,
+    output_format: OutputFormat,
+    sql_dialect: SqlDialect,
+) -> std::result::Result<GenerationOutcome, MocksmithError> {
+    let mut rel_opts = RelationalGenerateOptions {
+        seed_source: SeedSource::Seeded(seed),
+        profile,
+        default_rows: args.rows,
+        max_total_rows: args.max_rows,
+        target_table: args.table.clone(),
+        validate: args.validate,
+        ..Default::default()
+    };
+
+    let mut seen_override_tables: HashSet<String> = HashSet::new();
+    for spec in &args.table_rows {
+        let Some((raw_table, raw_count)) = spec.split_once('=') else {
+            return Err(MocksmithError::InvalidArgument(format!(
+                "invalid --table-rows '{spec}': expected format TABLE=N"
+            )));
+        };
+        let count = raw_count.parse::<usize>().map_err(|_| {
+            MocksmithError::InvalidArgument(format!(
+                "invalid --table-rows '{spec}': row count must be a non-negative integer"
+            ))
+        })?;
+        let canonical = resolve_table_name_in_schema(schema, raw_table)?;
+        if !seen_override_tables.insert(canonical.clone()) {
+            return Err(MocksmithError::InvalidArgument(format!(
+                "duplicate --table-rows entry for table '{canonical}'"
+            )));
+        }
+        rel_opts.set_table_row(canonical, count);
     }
+
+    let multi_table_emit = schema.is_multi_model() && args.table.is_none();
+    if multi_table_emit
+        && args.out_dir.is_none()
+        && !matches!(output_format, OutputFormat::Sql | OutputFormat::Json)
+    {
+        return Err(MocksmithError::InvalidArgument(
+            "multi-table SQL schema with --format csv or jsonl requires --out-dir <DIR> or --table <NAME> (or use --format sql/json)".to_string(),
+        ));
+    }
+
+    let sql_writer_opts = SqlWriterOptions {
+        table_name: None,
+        dialect: sql_dialect,
+        batch_size: args.sql_batch_size,
+    };
+
+    let (summary, bytes_written) = if let Some(out_dir) = &args.out_dir {
+        stream_to_out_dir(
+            schema,
+            &rel_opts,
+            out_dir,
+            args.format,
+            output_format,
+            profile,
+            args.max_bytes,
+            &sql_writer_opts,
+        )?
+    } else if multi_table_emit && output_format == OutputFormat::Sql {
+        stream_multi_sql(
+            schema,
+            &rel_opts,
+            args.output.as_deref(),
+            profile,
+            sql_dialect,
+            args.sql_batch_size,
+            args.max_bytes,
+        )?
+    } else if multi_table_emit && output_format == OutputFormat::Json {
+        stream_multi_json(schema, &rel_opts, args.output.as_deref(), args.max_bytes)?
+    } else {
+        // Single emitted table (either single-table SQL DDL or `--table <NAME>` selected)
+        let target_name = match &args.table {
+            Some(t) => resolve_table_name_in_schema(schema, t)?,
+            None => schema.root_model.clone(),
+        };
+        let model = &schema.models[&target_name];
+        let single_sql_opts = SqlWriterOptions {
+            table_name: Some(target_name),
+            dialect: sql_dialect,
+            batch_size: args.sql_batch_size,
+        };
+        let (writer, temp_opt): (Box<dyn Write>, Option<(NamedTempFile, PathBuf)>) =
+            match &args.output {
+                Some(path) => {
+                    let temp = create_sibling_temp(path)?;
+                    let cloned = temp.as_file().try_clone()?;
+                    (Box::new(BufWriter::new(cloned)), Some((temp, path.clone())))
+                }
+                None => (Box::new(BufWriter::new(std::io::stdout())), None),
+            };
+        let mut record_writer = create_writer_with_sql(
+            writer,
+            output_format,
+            model,
+            profile,
+            args.max_bytes,
+            &single_sql_opts,
+        )?;
+        let summary = stream_relational(schema, &rel_opts, |_table, _idx, rec| {
+            record_writer.write_record(rec)
+        })?;
+        let bytes = record_writer.finish()?;
+        if let Some((temp, dest)) = temp_opt {
+            temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+        }
+        (summary, bytes)
+    };
+
+    let mut resolved = json!({
+        "seed": seed,
+        "seed_was_default": seed_was_default,
+        "profile": profile,
+        "format": output_format,
+        "tables": summary.emitted_order,
+    });
+    if let Some(map) = resolved.as_object_mut() {
+        map.insert("sql_dialect".to_string(), json!(sql_dialect));
+    }
+
+    Ok(GenerationOutcome {
+        rows_emitted: summary.total_rows_emitted as u64,
+        bytes_written,
+        violation_count: summary.violation_count,
+        sample_violations: summary.sample_violations,
+        resolved_options: resolved,
+    })
+}
+
+fn stream_multi_sql(
+    schema: &SchemaGraph,
+    rel_opts: &RelationalGenerateOptions,
+    output: Option<&Path>,
+    profile: Profile,
+    dialect: SqlDialect,
+    batch_size: usize,
+    max_bytes: Option<u64>,
+) -> std::result::Result<(mocksmith_core::RelationalRunSummary, u64), MocksmithError> {
+    let (writer, temp_opt): (Box<dyn Write>, Option<(NamedTempFile, PathBuf)>) = match output {
+        Some(path) => {
+            let temp = create_sibling_temp(path)?;
+            let cloned = temp.as_file().try_clone()?;
+            (Box::new(BufWriter::new(cloned)), Some((temp, path.to_path_buf())))
+        }
+        None => (Box::new(BufWriter::new(std::io::stdout())), None),
+    };
+
+    let mut sql_writer = MultiTableSqlWriter::new(writer, dialect, batch_size, max_bytes)?;
+    let mut current_table: Option<String> = None;
+
+    let summary = stream_relational(schema, rel_opts, |table, _idx, rec| {
+        if current_table.as_deref() != Some(table) {
+            sql_writer.begin_table(table, &schema.models[table], profile)?;
+            current_table = Some(table.to_string());
+        }
+        sql_writer.write_record(rec)
+    })?;
+
+    let bytes = sql_writer.finish()?;
+    if let Some((temp, dest)) = temp_opt {
+        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+    }
+    Ok((summary, bytes))
+}
+
+fn stream_multi_json(
+    schema: &SchemaGraph,
+    rel_opts: &RelationalGenerateOptions,
+    output: Option<&Path>,
+    max_bytes: Option<u64>,
+) -> std::result::Result<(mocksmith_core::RelationalRunSummary, u64), MocksmithError> {
+    let (writer, temp_opt): (Box<dyn Write>, Option<(NamedTempFile, PathBuf)>) = match output {
+        Some(path) => {
+            let temp = create_sibling_temp(path)?;
+            let cloned = temp.as_file().try_clone()?;
+            (Box::new(BufWriter::new(cloned)), Some((temp, path.to_path_buf())))
+        }
+        None => (Box::new(BufWriter::new(std::io::stdout())), None),
+    };
+
+    let mut json_writer = MultiTableJsonWriter::new(writer, max_bytes)?;
+    let mut current_table: Option<String> = None;
+    let mut opened_tables: HashSet<String> = HashSet::new();
+
+    let summary = stream_relational(schema, rel_opts, |table, _idx, rec| {
+        if current_table.as_deref() != Some(table) {
+            json_writer.begin_table(table)?;
+            current_table = Some(table.to_string());
+            opened_tables.insert(table.to_string());
+        }
+        json_writer.write_record(rec)
+    })?;
+
+    // Include any 0-row tables as empty arrays
+    for table in &summary.emitted_order {
+        if !opened_tables.contains(table) {
+            json_writer.begin_table(table)?;
+        }
+    }
+
+    let bytes = json_writer.finish()?;
+    if let Some((temp, dest)) = temp_opt {
+        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+    }
+    Ok((summary, bytes))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_to_out_dir(
+    schema: &SchemaGraph,
+    rel_opts: &RelationalGenerateOptions,
+    out_dir: &Path,
+    cli_format: CliOutputFormat,
+    output_format: OutputFormat,
+    profile: Profile,
+    max_bytes: Option<u64>,
+    sql_opts: &SqlWriterOptions,
+) -> std::result::Result<(mocksmith_core::RelationalRunSummary, u64), MocksmithError> {
+    let order = schema.topological_order()?;
+    for table in &order {
+        validate_safe_output_stem(table)?;
+    }
+
+    std::fs::create_dir_all(out_dir)?;
+
+    let ext = cli_format.extension();
+    let mut staged_temps: Vec<(NamedTempFile, PathBuf)> = Vec::with_capacity(order.len());
+    let mut active_table: Option<String> = None;
+    let mut active_writer: Option<Box<dyn RecordWriter>> = None;
+    let mut total_bytes: u64 = 0;
+    let mut written_tables: HashSet<String> = HashSet::new();
+
+    let open_table_writer = |table: &str,
+                             remaining_bytes: Option<u64>,
+                             staged: &mut Vec<(NamedTempFile, PathBuf)>|
+     -> std::result::Result<Box<dyn RecordWriter>, MocksmithError> {
+        let dest = out_dir.join(format!("{table}.{ext}"));
+        let temp = create_sibling_temp(&dest)?;
+        let cloned = temp.as_file().try_clone()?;
+        staged.push((temp, dest));
+        let mut t_sql_opts = sql_opts.clone();
+        t_sql_opts.table_name = Some(table.to_string());
+        create_writer_with_sql(
+            BufWriter::new(cloned),
+            output_format,
+            &schema.models[table],
+            profile,
+            remaining_bytes,
+            &t_sql_opts,
+        )
+    };
+
+    let summary = stream_relational(schema, rel_opts, |table, _idx, rec| {
+        if active_table.as_deref() != Some(table) {
+            if let Some(prev) = active_writer.take() {
+                total_bytes = total_bytes.saturating_add(prev.finish()?);
+            }
+            let remaining = max_bytes.map(|limit| limit.saturating_sub(total_bytes));
+            let w = open_table_writer(table, remaining, &mut staged_temps)?;
+            active_writer = Some(w);
+            active_table = Some(table.to_string());
+            written_tables.insert(table.to_string());
+        }
+        active_writer
+            .as_mut()
+            .expect("active writer initialized")
+            .write_record(rec)
+    })?;
+
+    if let Some(prev) = active_writer.take() {
+        total_bytes = total_bytes.saturating_add(prev.finish()?);
+    }
+
+    // Create valid empty files for any 0-row tables so every table in schema has a file
+    for table in &summary.emitted_order {
+        if !written_tables.contains(table) {
+            let remaining = max_bytes.map(|limit| limit.saturating_sub(total_bytes));
+            let w = open_table_writer(table, remaining, &mut staged_temps)?;
+            total_bytes = total_bytes.saturating_add(w.finish()?);
+        }
+    }
+
+    // Persist all staged temp files atomically only after every table succeeded
+    for (temp, dest) in staged_temps {
+        temp.persist(&dest).map_err(|e| MocksmithError::Io(e.error))?;
+    }
+
+    Ok((summary, total_bytes))
 }
