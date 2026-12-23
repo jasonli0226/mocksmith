@@ -1,6 +1,7 @@
 pub mod data;
 pub mod edge_cases;
 pub mod realistic;
+pub mod relational;
 
 use std::collections::{HashMap, HashSet};
 

@@ -18,6 +18,10 @@ pub use anonymize::policy::{
 };
 pub use anonymize::{AnonymizeOptions, Anonymizer, ColumnPlan, DatasetAnonymizeStats};
 pub use error::{MocksmithError, Result};
+pub use generator::relational::{
+    GeneratedDataset, RelationalGenerateOptions, RelationalRunSummary, generate_relational,
+    resolve_table_name_in_schema, stream_relational,
+};
 pub use generator::{GenerateOptions, Generator, Profile, SeedSource};
 pub use io::{
     OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader, create_writer,
