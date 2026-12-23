@@ -9,7 +9,9 @@ use serde_json::{Map, Value};
 use crate::anonymize::crypto::{CollisionGuard, CollisionQuery, Salt, normalize_value};
 use crate::anonymize::policy::{OnParseError, Policy, ResolvedRule, Strategy};
 use crate::error::{MocksmithError, Result};
-use crate::io::{RecordReader, RecordWriter};
+use crate::io::{
+    OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader,
+};
 
 pub const DEFAULT_BATCH_SIZE: usize = 1024;
 
@@ -275,6 +277,101 @@ impl Anonymizer {
             })?
             .into_inner();
         Ok((collected, stats))
+    }
+
+    /// Transform CSV, JSON, or JSONL text in memory into the requested output format
+    /// (preserving `CollisionGuard` state across calls and resolving dropped CSV columns).
+    pub fn anonymize_text(
+        &mut self,
+        alias: &str,
+        content: &str,
+        input_format: OutputFormat,
+        output_format: OutputFormat,
+    ) -> Result<(String, DatasetAnonymizeStats)> {
+        policy::validate_alias(alias)?;
+        if input_format == OutputFormat::Sql || output_format == OutputFormat::Sql {
+            return Err(MocksmithError::InvalidArgument(
+                "SQL format is not supported for anonymize_text".to_string(),
+            ));
+        }
+
+        let mut reader = create_reader(std::io::Cursor::new(content.as_bytes().to_vec()), input_format)?;
+        let mut buffered_first_batch: Option<Vec<Value>> = None;
+
+        let csv_headers = if output_format == OutputFormat::Csv {
+            if let Some(in_headers) = reader.headers() {
+                self.resolve_csv_output_headers(alias, in_headers)?
+            } else {
+                let first = reader.read_batch(1)?;
+                let discovered: Vec<String> = first
+                    .first()
+                    .and_then(|v| v.as_object())
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                buffered_first_batch = Some(first);
+                self.resolve_csv_output_headers(alias, &discovered)?
+            }
+        } else {
+            Vec::new()
+        };
+
+        let mut chained = PrefixedRecordReader {
+            prefix: buffered_first_batch.unwrap_or_default().into_iter(),
+            inner: reader,
+        };
+        let buf = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+        let writer = create_dynamic_writer(
+            SharedByteWriter(std::rc::Rc::clone(&buf)),
+            output_format,
+            csv_headers,
+            None,
+        )?;
+        let stats = self.anonymize_stream(alias, &mut chained, writer)?;
+        let raw = std::rc::Rc::try_unwrap(buf)
+            .map_err(|_| {
+                MocksmithError::Io(std::io::Error::other(
+                    "failed to unwrap in-memory anonymizer byte buffer",
+                ))
+            })?
+            .into_inner();
+        let output = String::from_utf8(raw).map_err(|_| {
+            MocksmithError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "anonymized output was not valid UTF-8",
+            ))
+        })?;
+        Ok((output, stats))
+    }
+}
+
+struct PrefixedRecordReader {
+    prefix: std::vec::IntoIter<Value>,
+    inner: Box<dyn RecordReader>,
+}
+
+impl RecordReader for PrefixedRecordReader {
+    fn headers(&self) -> Option<&[String]> {
+        self.inner.headers()
+    }
+
+    fn next_record(&mut self) -> Result<Option<Value>> {
+        if let Some(rec) = self.prefix.next() {
+            return Ok(Some(rec));
+        }
+        self.inner.next_record()
+    }
+}
+
+struct SharedByteWriter(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl std::io::Write for SharedByteWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
