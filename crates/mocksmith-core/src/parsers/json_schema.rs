@@ -9,6 +9,14 @@ use crate::semantic::{infer_semantic_from_name, semantic_from_format};
 
 const MAX_REF_DEPTH: usize = 32;
 
+/// Controls keyword and compatibility rules shared between JSON Schema and OpenAPI 3.x.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchemaFlavor {
+    JsonSchema,
+    OpenApi30,
+    OpenApi31,
+}
+
 /// Explicit supported JSON Schema Draft 7 / 2020-12 keyword kernel.
 /// Any keyword outside this list triggers a hard [`MocksmithError::UnsupportedKeyword`].
 const SUPPORTED_KEYWORDS: &[&str] = &[
@@ -50,6 +58,22 @@ const SUPPORTED_KEYWORDS: &[&str] = &[
     "x-mocksmith-unique",
 ];
 
+const OPENAPI_EXTRA_KEYWORDS: &[&str] = &["nullable", "example", "summary", "xml", "externalDocs"];
+
+const OPENAPI_REF_SIBLINGS: &[&str] = &[
+    "$ref",
+    "nullable",
+    "description",
+    "summary",
+    "title",
+    "default",
+    "example",
+    "examples",
+    "deprecated",
+    "readOnly",
+    "writeOnly",
+];
+
 /// Parse a JSON Schema string into a structural [`SchemaGraph`].
 pub fn parse_json_schema_str(input: &str) -> Result<SchemaGraph> {
     let root: Value = serde_json::from_str(input).map_err(|err| MocksmithError::SchemaParse {
@@ -76,31 +100,53 @@ pub fn parse_json_schema_value(root: &Value) -> Result<SchemaGraph> {
         .unwrap_or("Root")
         .to_string();
 
-    let field = parse_field(root, root, "/", Some(&root_name), 0)?;
-    let model = match field.ty {
-        FieldType::Object(mut m) => {
-            if m.name.is_empty() {
-                m.name = root_name;
-            }
-            m
-        }
-        other => {
-            return Err(MocksmithError::SchemaParse {
-                pointer: "/".to_string(),
-                message: format!(
-                    "top-level schema must resolve to an object model, got '{}'",
-                    other.display_name()
-                ),
-            });
-        }
-    };
-
+    let model = parse_model_node(root, root, "/", &root_name, SchemaFlavor::JsonSchema)?;
     Ok(SchemaGraph::single_model(model))
 }
 
-fn check_supported_keywords(obj: &Map<String, Value>, pointer: &str) -> Result<()> {
+/// Parse a target schema node (resolved against `root` for local `$ref` pointers) into a [`ModelSchema`].
+pub(crate) fn parse_model_node(
+    root: &Value,
+    node: &Value,
+    pointer: &str,
+    root_name: &str,
+    flavor: SchemaFlavor,
+) -> Result<ModelSchema> {
+    let field = parse_field(root, node, pointer, Some(root_name), 0, flavor)?;
+    match field.ty {
+        FieldType::Object(mut m) => {
+            if m.name.is_empty() || m.name == "Object" {
+                m.name = root_name.to_string();
+            }
+            Ok(m)
+        }
+        other => Err(MocksmithError::SchemaParse {
+            pointer: pointer.to_string(),
+            message: format!(
+                "top-level schema must resolve to an object model, got '{}'",
+                other.display_name()
+            ),
+        }),
+    }
+}
+
+fn is_allowed_vendor_extension(key: &str, flavor: SchemaFlavor) -> bool {
+    flavor != SchemaFlavor::JsonSchema
+        && key.starts_with("x-")
+        && !key.starts_with("x-mocksmith-")
+}
+
+fn check_supported_keywords(
+    obj: &Map<String, Value>,
+    pointer: &str,
+    flavor: SchemaFlavor,
+) -> Result<()> {
     for (key, val) in obj {
-        if !SUPPORTED_KEYWORDS.contains(&key.as_str()) {
+        let supported = SUPPORTED_KEYWORDS.contains(&key.as_str())
+            || (flavor != SchemaFlavor::JsonSchema
+                && OPENAPI_EXTRA_KEYWORDS.contains(&key.as_str()))
+            || is_allowed_vendor_extension(key, flavor);
+        if !supported {
             return Err(MocksmithError::UnsupportedKeyword {
                 pointer: pointer.to_string(),
                 keyword: key.clone(),
@@ -116,12 +162,30 @@ fn check_supported_keywords(obj: &Map<String, Value>, pointer: &str) -> Result<(
     Ok(())
 }
 
+fn extract_openapi_nullable(
+    obj: &Map<String, Value>,
+    pointer: &str,
+    flavor: SchemaFlavor,
+) -> Result<bool> {
+    if flavor == SchemaFlavor::JsonSchema {
+        return Ok(false);
+    }
+    match obj.get("nullable") {
+        None => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| MocksmithError::SchemaParse {
+            pointer: join_pointer(pointer, "nullable"),
+            message: "nullable must be a boolean".to_string(),
+        }),
+    }
+}
+
 fn parse_field(
     root: &Value,
     node: &Value,
     pointer: &str,
     field_name: Option<&str>,
     depth: usize,
+    flavor: SchemaFlavor,
 ) -> Result<FieldSchema> {
     if depth > MAX_REF_DEPTH {
         return Err(MocksmithError::CyclicRef {
@@ -137,7 +201,8 @@ fn parse_field(
             message: "schema node must be a JSON object".to_string(),
         })?;
 
-    check_supported_keywords(obj, pointer)?;
+    check_supported_keywords(obj, pointer, flavor)?;
+    let oa_nullable = extract_openapi_nullable(obj, pointer, flavor)?;
 
     // Resolve local $ref first
     if let Some(ref_val) = obj.get("$ref") {
@@ -147,6 +212,18 @@ fn parse_field(
                 pointer: join_pointer(pointer, "$ref"),
                 message: "$ref must be a string".to_string(),
             })?;
+        if flavor != SchemaFlavor::JsonSchema {
+            for key in obj.keys() {
+                if !OPENAPI_REF_SIBLINGS.contains(&key.as_str())
+                    && !is_allowed_vendor_extension(key, flavor)
+                {
+                    return Err(MocksmithError::UnsupportedKeyword {
+                        pointer: join_pointer(pointer, key),
+                        keyword: format!("{key} (structural sibling alongside $ref)"),
+                    });
+                }
+            }
+        }
         let target = resolve_local_ref(root, reference, pointer)?;
         if depth + 1 > MAX_REF_DEPTH {
             return Err(MocksmithError::CyclicRef {
@@ -154,7 +231,14 @@ fn parse_field(
                 reference: reference.to_string(),
             });
         }
-        return parse_field(root, target, reference, field_name, depth + 1);
+        let mut resolved = parse_field(root, target, reference, field_name, depth + 1, flavor)?;
+        if oa_nullable {
+            resolved.nullable = true;
+        }
+        if let Some(def) = obj.get("default") {
+            resolved.default_value = Some(def.clone());
+        }
+        return Ok(resolved);
     }
 
     // Handle `allOf` (object property & required merging)
@@ -174,7 +258,7 @@ fn parse_field(
         let mut merged = ModelSchema::new(field_name.unwrap_or("Object"));
         for (idx, item) in items.iter().enumerate() {
             let sub_ptr = format!("{}/allOf/{idx}", pointer.trim_end_matches('/'));
-            let sub = parse_field(root, item, &sub_ptr, field_name, depth + 1)?;
+            let sub = parse_field(root, item, &sub_ptr, field_name, depth + 1, flavor)?;
             match sub.ty {
                 FieldType::Object(sub_model) => {
                     for (k, v) in sub_model.fields {
@@ -202,7 +286,7 @@ fn parse_field(
         if let Some(props) = obj.get("properties").and_then(Value::as_object) {
             for (k, v) in props {
                 let sub_ptr = join_pointer(&join_pointer(pointer, "properties"), k);
-                let parsed = parse_field(root, v, &sub_ptr, Some(k), depth + 1)?;
+                let parsed = parse_field(root, v, &sub_ptr, Some(k), depth + 1, flavor)?;
                 merged.fields.insert(k.clone(), parsed);
             }
         }
@@ -215,21 +299,46 @@ fn parse_field(
                 }
             }
         }
-        return Ok(FieldSchema::new(FieldType::Object(merged)));
+        let mut field = FieldSchema::new(FieldType::Object(merged));
+        field.nullable = oa_nullable;
+        field.default_value = obj.get("default").cloned();
+        return Ok(field);
     }
 
     // Handle `oneOf` and `anyOf` distinctly
     if let Some(one_of_val) = obj.get("oneOf") {
-        return parse_combinator(root, one_of_val, pointer, "oneOf", field_name, depth, true);
+        let mut field = parse_combinator(
+            root,
+            one_of_val,
+            pointer,
+            "oneOf",
+            field_name,
+            depth,
+            true,
+            flavor,
+        )?;
+        field.nullable |= oa_nullable;
+        return Ok(field);
     }
     if let Some(any_of_val) = obj.get("anyOf") {
-        return parse_combinator(root, any_of_val, pointer, "anyOf", field_name, depth, false);
+        let mut field = parse_combinator(
+            root,
+            any_of_val,
+            pointer,
+            "anyOf",
+            field_name,
+            depth,
+            false,
+            flavor,
+        )?;
+        field.nullable |= oa_nullable;
+        return Ok(field);
     }
 
     // Handle `const`
     if let Some(const_val) = obj.get("const") {
         let mut field = FieldSchema::new(FieldType::Const(const_val.clone()));
-        field.nullable = const_val.is_null();
+        field.nullable = const_val.is_null() || oa_nullable;
         field.default_value = obj.get("default").cloned();
         return Ok(field);
     }
@@ -248,22 +357,34 @@ fn parse_field(
                 message: "enum must not be empty".to_string(),
             });
         }
-        let nullable = items.iter().any(Value::is_null);
+        let nullable = items.iter().any(Value::is_null) || oa_nullable;
         let mut field = FieldSchema::new(FieldType::Enum(items.clone()));
         field.nullable = nullable;
         field.default_value = obj.get("default").cloned();
         return Ok(field);
     }
 
-    let (primary_type, nullable) = extract_type_and_nullable(obj, pointer)?;
-    let constraints = parse_constraints(obj, pointer)?;
-    let format_semantic = constraints.format.as_deref().and_then(semantic_from_format);
+    let (primary_type, type_nullable) = extract_type_and_nullable(obj, pointer)?;
+    let nullable = type_nullable || oa_nullable;
+    let mut constraints = parse_constraints(obj, pointer, flavor)?;
+    let format_semantic = match constraints.format.as_deref() {
+        Some("password") if flavor != SchemaFlavor::JsonSchema => {
+            Some(crate::ir::SemanticKind::SecretToken)
+        }
+        other => other.and_then(semantic_from_format),
+    };
     let name_semantic = field_name.and_then(infer_semantic_from_name);
 
     let ty = match primary_type.as_str() {
         "null" => FieldType::Null,
         "boolean" => FieldType::Bool,
-        "integer" => FieldType::Integer,
+        "integer" => {
+            if flavor != SchemaFlavor::JsonSchema && constraints.format.as_deref() == Some("int32")
+            {
+                clamp_int32_constraints(&mut constraints, pointer)?;
+            }
+            FieldType::Integer
+        }
         "number" => FieldType::Float,
         "string" => match constraints.format.as_deref() {
             Some("uuid") => FieldType::Uuid,
@@ -275,7 +396,7 @@ fn parse_field(
             let items_schema = match obj.get("items") {
                 Some(items_node) => {
                     let sub_ptr = join_pointer(pointer, "items");
-                    parse_field(root, items_node, &sub_ptr, None, depth + 1)?
+                    parse_field(root, items_node, &sub_ptr, None, depth + 1, flavor)?
                 }
                 None => FieldSchema::new(FieldType::String),
             };
@@ -317,8 +438,14 @@ fn parse_field(
                 let mut fields = IndexMap::with_capacity(map.len());
                 for (prop_name, prop_schema) in map {
                     let sub_ptr = join_pointer(&join_pointer(pointer, "properties"), prop_name);
-                    let parsed =
-                        parse_field(root, prop_schema, &sub_ptr, Some(prop_name), depth + 1)?;
+                    let parsed = parse_field(
+                        root,
+                        prop_schema,
+                        &sub_ptr,
+                        Some(prop_name),
+                        depth + 1,
+                        flavor,
+                    )?;
                     fields.insert(prop_name.clone(), parsed);
                 }
                 model.fields = fields;
@@ -362,6 +489,33 @@ fn parse_field(
     })
 }
 
+fn clamp_int32_constraints(c: &mut Constraints, pointer: &str) -> Result<()> {
+    let min_i32 = i64::from(i32::MIN);
+    let max_i32 = i64::from(i32::MAX);
+    c.min_int = Some(c.min_int.map_or(min_i32, |v| v.max(min_i32)));
+    c.max_int = Some(c.max_int.map_or(max_i32, |v| v.min(max_i32)));
+    let low = match (c.min_int, c.exclusive_min_int) {
+        (Some(a), Some(b)) => a.max(b.saturating_add(1)),
+        (Some(a), None) => a,
+        (None, Some(b)) => b.saturating_add(1),
+        (None, None) => min_i32,
+    };
+    let high = match (c.max_int, c.exclusive_max_int) {
+        (Some(a), Some(b)) => a.min(b.saturating_sub(1)),
+        (Some(a), None) => a,
+        (None, Some(b)) => b.saturating_sub(1),
+        (None, None) => max_i32,
+    };
+    if low > high {
+        return Err(MocksmithError::SchemaParse {
+            pointer: pointer.to_string(),
+            message: "integer bounds are empty after applying int32 range".to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn parse_combinator(
     root: &Value,
     val: &Value,
@@ -370,6 +524,7 @@ fn parse_combinator(
     field_name: Option<&str>,
     depth: usize,
     is_one_of: bool,
+    flavor: SchemaFlavor,
 ) -> Result<FieldSchema> {
     let items = val.as_array().ok_or_else(|| MocksmithError::SchemaParse {
         pointer: join_pointer(pointer, keyword),
@@ -386,7 +541,7 @@ fn parse_combinator(
     let mut has_null = false;
     for (idx, item) in items.iter().enumerate() {
         let sub_ptr = format!("{}/{keyword}/{idx}", pointer.trim_end_matches('/'));
-        let parsed = parse_field(root, item, &sub_ptr, field_name, depth + 1)?;
+        let parsed = parse_field(root, item, &sub_ptr, field_name, depth + 1, flavor)?;
         if matches!(parsed.ty, FieldType::Null) {
             has_null = true;
         } else {
@@ -460,7 +615,11 @@ fn extract_type_and_nullable(obj: &Map<String, Value>, pointer: &str) -> Result<
     }
 }
 
-fn parse_constraints(obj: &Map<String, Value>, pointer: &str) -> Result<Constraints> {
+fn parse_constraints(
+    obj: &Map<String, Value>,
+    pointer: &str,
+    flavor: SchemaFlavor,
+) -> Result<Constraints> {
     let mut c = Constraints::default();
 
     if let Some(v) = obj.get("minimum") {
@@ -490,29 +649,57 @@ fn parse_constraints(obj: &Map<String, Value>, pointer: &str) -> Result<Constrai
         }
     }
     if let Some(v) = obj.get("exclusiveMinimum") {
-        if let Some(i) = v.as_i64() {
-            c.exclusive_min_int = Some(i);
-        }
-        if let Some(f) = v.as_f64() {
-            c.exclusive_min_float = Some(f);
+        if flavor == SchemaFlavor::OpenApi30 && v.is_boolean() {
+            if v.as_bool() == Some(true) {
+                if c.min_int.is_none() && c.min_float.is_none() {
+                    return Err(MocksmithError::SchemaParse {
+                        pointer: join_pointer(pointer, "exclusiveMinimum"),
+                        message: "OpenAPI 3.0 boolean exclusiveMinimum: true requires 'minimum'"
+                            .to_string(),
+                    });
+                }
+                c.exclusive_min_int = c.min_int.take();
+                c.exclusive_min_float = c.min_float.take();
+            }
         } else {
-            return Err(MocksmithError::SchemaParse {
-                pointer: join_pointer(pointer, "exclusiveMinimum"),
-                message: "exclusiveMinimum must be numeric (Draft 7+ numeric form)".to_string(),
-            });
+            if let Some(i) = v.as_i64() {
+                c.exclusive_min_int = Some(i);
+            }
+            if let Some(f) = v.as_f64() {
+                c.exclusive_min_float = Some(f);
+            } else {
+                return Err(MocksmithError::SchemaParse {
+                    pointer: join_pointer(pointer, "exclusiveMinimum"),
+                    message: "exclusiveMinimum must be numeric (Draft 7+ numeric form)".to_string(),
+                });
+            }
         }
     }
     if let Some(v) = obj.get("exclusiveMaximum") {
-        if let Some(i) = v.as_i64() {
-            c.exclusive_max_int = Some(i);
-        }
-        if let Some(f) = v.as_f64() {
-            c.exclusive_max_float = Some(f);
+        if flavor == SchemaFlavor::OpenApi30 && v.is_boolean() {
+            if v.as_bool() == Some(true) {
+                if c.max_int.is_none() && c.max_float.is_none() {
+                    return Err(MocksmithError::SchemaParse {
+                        pointer: join_pointer(pointer, "exclusiveMaximum"),
+                        message: "OpenAPI 3.0 boolean exclusiveMaximum: true requires 'maximum'"
+                            .to_string(),
+                    });
+                }
+                c.exclusive_max_int = c.max_int.take();
+                c.exclusive_max_float = c.max_float.take();
+            }
         } else {
-            return Err(MocksmithError::SchemaParse {
-                pointer: join_pointer(pointer, "exclusiveMaximum"),
-                message: "exclusiveMaximum must be numeric (Draft 7+ numeric form)".to_string(),
-            });
+            if let Some(i) = v.as_i64() {
+                c.exclusive_max_int = Some(i);
+            }
+            if let Some(f) = v.as_f64() {
+                c.exclusive_max_float = Some(f);
+            } else {
+                return Err(MocksmithError::SchemaParse {
+                    pointer: join_pointer(pointer, "exclusiveMaximum"),
+                    message: "exclusiveMaximum must be numeric (Draft 7+ numeric form)".to_string(),
+                });
+            }
         }
     }
     if let Some(v) = obj.get("multipleOf") {

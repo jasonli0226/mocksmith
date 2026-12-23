@@ -26,8 +26,8 @@ pub use ir::{
     CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,
     SchemaGraph, SemanticKind,
 };
-pub use parsers::SchemaInputFormat;
 pub use parsers::infer::InferOptions;
+pub use parsers::{LoadSchemaOptions, LoadedSchema, SchemaInputFormat};
 pub use stats::{ColumnStats, DatasetStats, GenerationHints, RecommendedAction, ValueCount};
 pub use validate::{Violation, validate_record};
 
@@ -35,6 +35,11 @@ impl SchemaGraph {
     /// Convenience helper to parse a JSON Schema string directly into a [`SchemaGraph`].
     pub fn from_json_schema_str(input: &str) -> Result<Self> {
         parsers::json_schema::parse_json_schema_str(input)
+    }
+
+    /// Convenience helper to parse an OpenAPI 3.0/3.1 document (JSON or YAML) into a [`SchemaGraph`].
+    pub fn from_openapi_str(input: &str, component: Option<&str>) -> Result<Self> {
+        parsers::openapi::parse_openapi_str(input, component)
     }
 }
 
