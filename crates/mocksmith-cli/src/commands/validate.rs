@@ -3,11 +3,10 @@ use std::path::Path;
 
 use clap::{Args, ValueEnum};
 use serde::Serialize;
-use serde_json::{Map, Number, Value};
 
 use mocksmith_core::{
-    FieldType, InferOptions, LoadSchemaOptions, MocksmithError, ModelSchema, SchemaInputFormat,
-    SqlDialect, Violation, parsers, validate_record,
+    InferOptions, LoadSchemaOptions, MocksmithError, OutputFormat, SchemaInputFormat, SqlDialect,
+    Violation, parse_records_for_validation, parsers, sniff_data_format, validate_record,
 };
 
 use crate::ExitStatus;
@@ -119,7 +118,7 @@ pub fn run(args: ValidateArgs) -> std::result::Result<ExitStatus, MocksmithError
 
     let (data_text, data_path) = read_text_input(&args.input)?;
     let format = resolve_data_format(args.format, data_path, &data_text);
-    let records = parse_records(&data_text, format, root_model)?;
+    let records = parse_records_for_validation(&data_text, format, root_model)?;
 
     let mut all_violations = Vec::new();
     let mut total_violations = 0usize;
@@ -175,131 +174,11 @@ pub fn run(args: ValidateArgs) -> std::result::Result<ExitStatus, MocksmithError
     }
 }
 
-fn resolve_data_format(fmt: DataFormat, path: Option<&Path>, content: &str) -> DataFormat {
-    if fmt != DataFormat::Auto {
-        return fmt;
-    }
-    if let Some(p) = path {
-        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-            match ext.to_ascii_lowercase().as_str() {
-                "csv" => return DataFormat::Csv,
-                "jsonl" | "ndjson" => return DataFormat::Jsonl,
-                "json" => return DataFormat::Json,
-                _ => {}
-            }
-        }
-    }
-    let trimmed = content.trim_start();
-    if trimmed.starts_with('[') {
-        DataFormat::Json
-    } else if trimmed.starts_with('{') {
-        let lines: Vec<&str> = trimmed
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .take(2)
-            .collect();
-        if lines.len() >= 2 && lines.iter().all(|l| l.starts_with('{')) {
-            DataFormat::Jsonl
-        } else {
-            DataFormat::Json
-        }
-    } else {
-        DataFormat::Csv
-    }
-}
-
-fn parse_records(
-    content: &str,
-    format: DataFormat,
-    model: &ModelSchema,
-) -> std::result::Result<Vec<Value>, MocksmithError> {
-    match format {
-        DataFormat::Json => {
-            let parsed: Value =
-                serde_json::from_str(content).map_err(|_| MocksmithError::DataParse {
-                    record_index: 0,
-                    message: "invalid JSON syntax".to_string(),
-                })?;
-            match parsed {
-                Value::Array(arr) => Ok(arr),
-                Value::Object(_) => Ok(vec![parsed]),
-                _ => Err(MocksmithError::DataParse {
-                    record_index: 0,
-                    message: "expected JSON object or array of objects".to_string(),
-                }),
-            }
-        }
-        DataFormat::Jsonl => {
-            let mut out = Vec::new();
-            for (idx, line) in content.lines().enumerate() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let val: Value =
-                    serde_json::from_str(trimmed).map_err(|_| MocksmithError::DataParse {
-                        record_index: idx,
-                        message: "invalid JSONL record syntax".to_string(),
-                    })?;
-                out.push(val);
-            }
-            Ok(out)
-        }
-        DataFormat::Csv => parse_csv_typed(content, model),
-        DataFormat::Auto => unreachable!("format already resolved"),
-    }
-}
-
-fn parse_csv_typed(
-    content: &str,
-    model: &ModelSchema,
-) -> std::result::Result<Vec<Value>, MocksmithError> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .from_reader(content.as_bytes());
-    let headers: Vec<String> = rdr.headers()?.iter().map(ToString::to_string).collect();
-    let mut out = Vec::new();
-
-    for (row_idx, rec) in rdr.records().enumerate() {
-        let rec = rec.map_err(|_| MocksmithError::DataParse {
-            record_index: row_idx,
-            message: "malformed CSV row".to_string(),
-        })?;
-        let mut map = Map::with_capacity(headers.len());
-        for (col_idx, header) in headers.iter().enumerate() {
-            let cell = rec.get(col_idx).unwrap_or("");
-            let val = coerce_csv_cell(cell, model.fields.get(header).map(|f| &f.ty));
-            map.insert(header.clone(), val);
-        }
-        out.push(Value::Object(map));
-    }
-    Ok(out)
-}
-
-fn coerce_csv_cell(cell: &str, expected: Option<&FieldType>) -> Value {
-    if cell.is_empty() {
-        return Value::Null;
-    }
-    match expected {
-        Some(FieldType::Integer) => cell
-            .parse::<i64>()
-            .map(|i| Value::Number(Number::from(i)))
-            .unwrap_or_else(|_| Value::String(cell.to_string())),
-        Some(FieldType::Float) => cell
-            .parse::<f64>()
-            .ok()
-            .and_then(Number::from_f64)
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::String(cell.to_string())),
-        Some(FieldType::Bool) => match cell {
-            "true" | "TRUE" => Value::Bool(true),
-            "false" | "FALSE" => Value::Bool(false),
-            _ => Value::String(cell.to_string()),
-        },
-        Some(FieldType::Array(_) | FieldType::Object(_)) => {
-            serde_json::from_str(cell).unwrap_or_else(|_| Value::String(cell.to_string()))
-        }
-        _ => Value::String(cell.to_string()),
+fn resolve_data_format(fmt: DataFormat, path: Option<&Path>, content: &str) -> OutputFormat {
+    match fmt {
+        DataFormat::Auto => sniff_data_format(content, path),
+        DataFormat::Json => OutputFormat::Json,
+        DataFormat::Jsonl => OutputFormat::Jsonl,
+        DataFormat::Csv => OutputFormat::Csv,
     }
 }

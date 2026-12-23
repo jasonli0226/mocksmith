@@ -121,6 +121,21 @@ pub fn infer_from_jsonl(
     infer_from_json_records(records.into_iter(), path_label, "jsonl", options)
 }
 
+/// Infer structural [`SchemaGraph`] and empirical [`DatasetStats`] directly from
+/// in-memory JSON object records without re-serializing to text.
+pub fn infer_from_records(
+    records: &[Value],
+    path_label: &str,
+    options: &InferOptions,
+) -> Result<(SchemaGraph, DatasetStats)> {
+    infer_from_json_records(
+        records.iter().take(options.sample_rows).cloned(),
+        path_label,
+        "records",
+        options,
+    )
+}
+
 fn infer_from_json_records<I>(
     iter: I,
     path_label: &str,

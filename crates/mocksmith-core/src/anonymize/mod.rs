@@ -246,6 +246,72 @@ impl Anonymizer {
             collisions_repaired,
         })
     }
+
+    /// Transform an in-memory batch of JSON object records through the exact same
+    /// Rayon + `CollisionGuard` pipeline used by [`Self::anonymize_stream`].
+    ///
+    /// `stats.bytes_written` is always `0` for in-memory record collection.
+    pub fn anonymize_records(
+        &mut self,
+        alias: &str,
+        records: Vec<Value>,
+    ) -> Result<(Vec<Value>, DatasetAnonymizeStats)> {
+        policy::validate_alias(alias)?;
+        let cap = records.len();
+        let mut reader = VecRecordReader {
+            iter: records.into_iter(),
+            record_index: 0,
+        };
+        let out = std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(cap)));
+        let writer = Box::new(VecRecordWriter {
+            out: std::rc::Rc::clone(&out),
+        });
+        let stats = self.anonymize_stream(alias, &mut reader, writer)?;
+        let collected = std::rc::Rc::try_unwrap(out)
+            .map_err(|_| {
+                MocksmithError::Io(std::io::Error::other(
+                    "failed to unwrap in-memory anonymizer output buffer",
+                ))
+            })?
+            .into_inner();
+        Ok((collected, stats))
+    }
+}
+
+struct VecRecordReader {
+    iter: std::vec::IntoIter<Value>,
+    record_index: usize,
+}
+
+impl RecordReader for VecRecordReader {
+    fn next_record(&mut self) -> Result<Option<Value>> {
+        match self.iter.next() {
+            Some(val @ Value::Object(_)) => {
+                self.record_index += 1;
+                Ok(Some(val))
+            }
+            Some(_) => Err(MocksmithError::DataParse {
+                record_index: self.record_index,
+                message: "expected JSON object record".to_string(),
+            }),
+            None => Ok(None),
+        }
+    }
+}
+
+struct VecRecordWriter {
+    out: std::rc::Rc<std::cell::RefCell<Vec<Value>>>,
+}
+
+impl RecordWriter for VecRecordWriter {
+    fn write_record(&mut self, record: &Value) -> Result<()> {
+        self.out.borrow_mut().push(record.clone());
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<u64> {
+        Ok(0)
+    }
 }
 
 struct DeferredUnique {

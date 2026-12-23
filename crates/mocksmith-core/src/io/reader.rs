@@ -1,10 +1,49 @@
 use std::io::{BufRead, Read};
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::error::{MocksmithError, Result};
 use crate::io::OutputFormat;
+
+/// Sniff a dataset's serialization format (`Csv`, `Json`, or `Jsonl`) from an
+/// optional file path extension and text content.
+///
+/// Unlike [`crate::parsers::SchemaInputFormat::resolve`], this never returns
+/// `OutputFormat::Sql` and never misclassifies JSON data objects containing
+/// schema-like keys (such as `"properties"`) as schema definitions.
+pub fn sniff_data_format(content: &str, path: Option<&Path>) -> OutputFormat {
+    if let Some(p) = path {
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            match ext.to_ascii_lowercase().as_str() {
+                "csv" => return OutputFormat::Csv,
+                "jsonl" | "ndjson" => return OutputFormat::Jsonl,
+                "json" => return OutputFormat::Json,
+                _ => {}
+            }
+        }
+    }
+
+    let trimmed = content.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('[') {
+        OutputFormat::Json
+    } else if trimmed.starts_with('{') {
+        let lines: Vec<&str> = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(3)
+            .collect();
+        if lines.len() >= 2 && lines.iter().all(|l| l.starts_with('{') && l.ends_with('}')) {
+            OutputFormat::Jsonl
+        } else {
+            OutputFormat::Json
+        }
+    } else {
+        OutputFormat::Csv
+    }
+}
 
 /// Streaming record reader over CSV, JSONL, or JSON arrays of objects.
 pub trait RecordReader {
@@ -402,5 +441,29 @@ mod tests {
             let msg = err.to_string();
             assert!(!msg.contains("SENSITIVE"), "leaked value in {label}: {msg}");
         }
+    }
+
+    #[test]
+    fn sniff_data_format_distinguishes_csv_json_and_jsonl() {
+        assert_eq!(
+            sniff_data_format("id,email\n1,a@example.com\n", None),
+            OutputFormat::Csv
+        );
+        assert_eq!(
+            sniff_data_format(r#"[{"id": 1}]"#, None),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            sniff_data_format(r#"{"properties": {"a": 1}}"#, None),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            sniff_data_format("{\"id\":1}\n{\"id\":2}\n", None),
+            OutputFormat::Jsonl
+        );
+        assert_eq!(
+            sniff_data_format("anything", Some(Path::new("records.ndjson"))),
+            OutputFormat::Jsonl
+        );
     }
 }

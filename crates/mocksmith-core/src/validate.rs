@@ -2,8 +2,10 @@ use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Number, Value};
 
+use crate::error::{MocksmithError, Result};
+use crate::io::OutputFormat;
 use crate::ir::{FieldSchema, FieldType, ModelSchema, SchemaGraph};
 use crate::semantic::detect_value_semantic;
 
@@ -537,5 +539,109 @@ fn normalize_ptr(ptr: &str) -> String {
         "/".to_string()
     } else {
         ptr.to_string()
+    }
+}
+
+/// Parse CSV, JSON, or JSONL text into JSON object records for schema validation,
+/// coercing CSV string cells according to the target [`ModelSchema`] field types.
+pub fn parse_records_for_validation(
+    content: &str,
+    format: OutputFormat,
+    model: &ModelSchema,
+) -> Result<Vec<Value>> {
+    match format {
+        OutputFormat::Json => {
+            let parsed: Value =
+                serde_json::from_str(content).map_err(|_| MocksmithError::DataParse {
+                    record_index: 0,
+                    message: "invalid JSON syntax".to_string(),
+                })?;
+            match parsed {
+                Value::Array(arr) => Ok(arr),
+                Value::Object(_) => Ok(vec![parsed]),
+                _ => Err(MocksmithError::DataParse {
+                    record_index: 0,
+                    message: "expected JSON object or array of objects".to_string(),
+                }),
+            }
+        }
+        OutputFormat::Jsonl => {
+            let mut out = Vec::new();
+            for (idx, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let val: Value =
+                    serde_json::from_str(trimmed).map_err(|_| MocksmithError::DataParse {
+                        record_index: idx,
+                        message: "invalid JSONL record syntax".to_string(),
+                    })?;
+                out.push(val);
+            }
+            Ok(out)
+        }
+        OutputFormat::Csv => parse_csv_typed(content, model),
+        OutputFormat::Sql => Err(MocksmithError::InvalidArgument(
+            "SQL format is write-only and cannot be validated as input records".to_string(),
+        )),
+    }
+}
+
+fn parse_csv_typed(content: &str, model: &ModelSchema) -> Result<Vec<Value>> {
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .from_reader(content.as_bytes());
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(|_| MocksmithError::DataParse {
+            record_index: 0,
+            message: "failed to parse CSV headers".to_string(),
+        })?
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let mut out = Vec::new();
+
+    for (row_idx, rec) in rdr.records().enumerate() {
+        let rec = rec.map_err(|_| MocksmithError::DataParse {
+            record_index: row_idx,
+            message: "malformed CSV row".to_string(),
+        })?;
+        let mut map = Map::with_capacity(headers.len());
+        for (col_idx, header) in headers.iter().enumerate() {
+            let cell = rec.get(col_idx).unwrap_or("");
+            let val = coerce_csv_cell(cell, model.fields.get(header).map(|f| &f.ty));
+            map.insert(header.clone(), val);
+        }
+        out.push(Value::Object(map));
+    }
+    Ok(out)
+}
+
+fn coerce_csv_cell(cell: &str, expected: Option<&FieldType>) -> Value {
+    if cell.is_empty() {
+        return Value::Null;
+    }
+    match expected {
+        Some(FieldType::Integer) => cell
+            .parse::<i64>()
+            .map(|i| Value::Number(Number::from(i)))
+            .unwrap_or_else(|_| Value::String(cell.to_string())),
+        Some(FieldType::Float) => cell
+            .parse::<f64>()
+            .ok()
+            .and_then(Number::from_f64)
+            .map(Value::Number)
+            .unwrap_or_else(|| Value::String(cell.to_string())),
+        Some(FieldType::Bool) => match cell {
+            "true" | "TRUE" => Value::Bool(true),
+            "false" | "FALSE" => Value::Bool(false),
+            _ => Value::String(cell.to_string()),
+        },
+        Some(FieldType::Array(_) | FieldType::Object(_)) => {
+            serde_json::from_str(cell).unwrap_or_else(|_| Value::String(cell.to_string()))
+        }
+        _ => Value::String(cell.to_string()),
     }
 }
