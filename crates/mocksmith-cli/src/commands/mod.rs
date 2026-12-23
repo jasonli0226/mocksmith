@@ -7,13 +7,16 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
-use mocksmith_core::{MocksmithError, Result, SchemaInputFormat, validate_alias};
+use mocksmith_core::{MocksmithError, Result, SchemaInputFormat, SqlDialect, validate_alias};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum CliSchemaType {
     #[default]
     Auto,
     JsonSchema,
+    #[value(name = "openapi")]
+    OpenApi,
+    Sql,
     Csv,
     Json,
     Jsonl,
@@ -24,9 +27,31 @@ impl From<CliSchemaType> for SchemaInputFormat {
         match value {
             CliSchemaType::Auto => Self::Auto,
             CliSchemaType::JsonSchema => Self::JsonSchema,
+            CliSchemaType::OpenApi => Self::OpenApi,
+            CliSchemaType::Sql => Self::Sql,
             CliSchemaType::Csv => Self::Csv,
             CliSchemaType::Json => Self::Json,
             CliSchemaType::Jsonl => Self::Jsonl,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum CliSqlDialect {
+    #[default]
+    Generic,
+    Postgres,
+    Mysql,
+    Sqlite,
+}
+
+impl From<CliSqlDialect> for SqlDialect {
+    fn from(value: CliSqlDialect) -> Self {
+        match value {
+            CliSqlDialect::Generic => Self::Generic,
+            CliSqlDialect::Postgres => Self::Postgres,
+            CliSqlDialect::Mysql => Self::Mysql,
+            CliSqlDialect::Sqlite => Self::Sqlite,
         }
     }
 }
@@ -148,4 +173,15 @@ pub fn read_text_input(path: &str) -> Result<(String, Option<&Path>)> {
         })?;
         Ok((content, Some(p)))
     }
+}
+
+pub fn create_sibling_temp(dest: &Path) -> Result<tempfile::NamedTempFile> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    tempfile::Builder::new()
+        .prefix(".mocksmith-tmp-")
+        .tempfile_in(parent)
+        .map_err(MocksmithError::Io)
 }

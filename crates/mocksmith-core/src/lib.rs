@@ -18,16 +18,23 @@ pub use anonymize::policy::{
 };
 pub use anonymize::{AnonymizeOptions, Anonymizer, ColumnPlan, DatasetAnonymizeStats};
 pub use error::{MocksmithError, Result};
+pub use generator::relational::{
+    GeneratedDataset, RelationalGenerateOptions, RelationalRunSummary, generate_relational,
+    resolve_table_name_in_schema, stream_relational,
+};
 pub use generator::{GenerateOptions, Generator, Profile, SeedSource};
 pub use io::{
-    OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader, create_writer,
+    MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, RecordReader, RecordWriter,
+    SqlInsertWriter, SqlWriterOptions, create_dynamic_writer, create_reader, create_writer,
+    create_writer_with_sql, validate_safe_output_stem,
 };
 pub use ir::{
     CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,
     SchemaGraph, SemanticKind,
 };
-pub use parsers::SchemaInputFormat;
 pub use parsers::infer::InferOptions;
+pub use parsers::sql_ddl::{SqlDialect, SqlParseResult};
+pub use parsers::{LoadSchemaOptions, LoadedSchema, SchemaInputFormat};
 pub use stats::{ColumnStats, DatasetStats, GenerationHints, RecommendedAction, ValueCount};
 pub use validate::{Violation, validate_record};
 
@@ -35,6 +42,16 @@ impl SchemaGraph {
     /// Convenience helper to parse a JSON Schema string directly into a [`SchemaGraph`].
     pub fn from_json_schema_str(input: &str) -> Result<Self> {
         parsers::json_schema::parse_json_schema_str(input)
+    }
+
+    /// Convenience helper to parse an OpenAPI 3.0/3.1 document (JSON or YAML) into a [`SchemaGraph`].
+    pub fn from_openapi_str(input: &str, component: Option<&str>) -> Result<Self> {
+        parsers::openapi::parse_openapi_str(input, component)
+    }
+
+    /// Convenience helper to parse a SQL DDL script into a relational [`SchemaGraph`].
+    pub fn from_sql_ddl_str(input: &str, dialect: SqlDialect) -> Result<SqlParseResult> {
+        parsers::sql_ddl::parse_sql_ddl_str(input, dialect)
     }
 }
 

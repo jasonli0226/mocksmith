@@ -1,6 +1,6 @@
 use serde_json::{Map, Number, Value};
 
-use crate::generator::realistic::fit_string_length;
+use crate::generator::realistic::{fit_string_length, round_to_scale};
 use crate::ir::{Constraints, FieldSchema, FieldType, ModelSchema, SemanticKind};
 use crate::validate::validate_field;
 
@@ -132,7 +132,10 @@ fn int_edge_candidates(c: &Constraints) -> Vec<Value> {
 
 fn float_edge_candidates(c: &Constraints) -> Vec<Value> {
     let (low, high) = c.effective_float_bounds();
-    let mid = ((low + high) / 2.0 * 100.0).round() / 100.0;
+    let mid = match c.decimal_scale {
+        Some(s) => round_to_scale((low + high) / 2.0, s),
+        None => ((low + high) / 2.0 * 100.0).round() / 100.0,
+    };
     let mut vals = vec![low, high, mid];
     if low <= 0.0 && 0.0 <= high {
         vals.push(0.0);
@@ -145,9 +148,12 @@ fn float_edge_candidates(c: &Constraints) -> Vec<Value> {
                 } else {
                     v
                 }
+            } else if let Some(scale) = c.decimal_scale {
+                round_to_scale(v.clamp(low, high), scale).clamp(low, high)
             } else {
                 v
             };
+            let v = if v == 0.0 { 0.0 } else { v };
             Number::from_f64(v).map(Value::Number)
         })
         .collect()
@@ -189,6 +195,18 @@ fn string_edge_candidates(field: &FieldSchema) -> Vec<Value> {
             return vec![
                 Value::String("example.com".to_string()),
                 Value::String("a.b.example.org".to_string()),
+            ];
+        }
+        Some("byte") => {
+            return vec![
+                Value::String("YWJj".to_string()),
+                Value::String("bW9ja3NtaXRo".to_string()),
+            ];
+        }
+        Some("time") => {
+            return vec![
+                Value::String("00:00:00".to_string()),
+                Value::String("23:59:59".to_string()),
             ];
         }
         _ => {}

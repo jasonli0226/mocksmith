@@ -62,14 +62,19 @@ Generate deterministic synthetic records from a schema or sample file.
 ```bash
 mocksmith generate \
   --schema <PATH|-> \
-  [--schema-type auto|json-schema|csv|json|jsonl] \
+  [--schema-type auto|json-schema|openapi|sql|csv|json|jsonl] \
+  [--component <NAME>] \
+  [--table <NAME>] \
+  [--table-rows <TABLE=N>...] \
   [--rows <N>] \
   [--max-rows <N>] \
   [--max-bytes <N>] \
   [--seed <U64>] \
   [--profile realistic|edge-cases|minimal] \
-  [--format json|jsonl|csv] \
-  [--output <PATH>] \
+  [--format json|jsonl|csv|sql] \
+  [--sql-dialect generic|postgres|mysql|sqlite] \
+  [--sql-batch-size <N>] \
+  [--output <PATH> | --out-dir <DIR>] \
   [--validate] \
   [--report none|text|json] \
   [--report-file <PATH>]
@@ -80,7 +85,18 @@ mocksmith generate \
 * **`--profile edge-cases` row semantics:** Each schema produces a deterministic finite boundary suite of size $K$ (the maximum number of edge-case variants across fields, minimum `1`).
   * When `--rows` is **omitted** with `--profile edge-cases`, `mocksmith` emits all $K$ boundary records.
   * When `--rows <N>` is **explicitly passed**, `mocksmith` emits exactly $N$ records (truncating if $N < K$, or deterministically cycling with varied combinations if $N > K$).
-* **Safety guards:** `--max-rows` defaults to `1_000_000` (set `--max-rows 0` to disable) and `--max-bytes` is optional so runaway agent commands fail fast with exit code `2` instead of filling disk or stdout.
+* **Safety guards:** `--max-rows` defaults to `1_000_000` (total rows summed across all generated tables; set `--max-rows 0` to disable) and `--max-bytes` is optional so runaway agent commands fail fast with exit code `2` instead of filling disk or stdout.
+* **OpenAPI 3.0 / 3.1 (`--schema-type openapi`, JSON or YAML):**
+  * `--component <NAME>` selects `/components/schemas/<NAME>` (auto-selected when exactly 1 schema exists; omitted with >1 schemas exits `2`).
+  * YAML files without `"openapi"`/`"swagger"` fall back to JSON Schema parsing when root JSON Schema keywords are present.
+* **SQL DDL & multi-table output (`--schema-type sql`):**
+  * Generates tables in deterministic topological parent-before-child order, streaming each table while retaining only referenced foreign-key column tuples in memory.
+  * `--table-rows TABLE=N` (repeatable) overrides row counts per table; setting a parent table to `0` rows when a child has a `NOT NULL` FK fails upfront with exit `2`.
+  * Multi-table output supports `--format sql` (stdout / `--output` / `--out-dir`), `--format json` (grouped streamed object or `--out-dir`), or `--format csv|jsonl` via `--out-dir <DIR>` or `--table <NAME>`.
+  * File outputs (`--output` and `--out-dir`) write atomically via sibling temporary files so mid-stream failures leave zero partial files on disk.
+* **SQL `INSERT` output (`--format sql`):**
+  * Supports `--sql-dialect generic|postgres|mysql|sqlite` and `--sql-batch-size <N>` (default `1`).
+  * `mysql` dialect escapes both `'` and `\` (assumes default MySQL mode without `NO_BACKSLASH_ESCAPES`; use `generic` for ANSI mode).
 * **CSV output contract:**
   * Headers follow the deterministic schema field order.
   * Nested `Object` and `Array` values serialize as compact JSON strings within CSV cells.
@@ -90,6 +106,12 @@ mocksmith generate \
 ```bash
 # Pipe JSON Schema via stdin and emit 50 validated JSONL records
 cat user.schema.json | mocksmith generate --schema - --rows 50 --seed 1 --format jsonl --validate --report json
+
+# Generate validated records from an OpenAPI 3.0 YAML component
+mocksmith generate --schema api.yaml --component Customer --rows 25 --seed 7 --validate
+
+# Generate topologically ordered SQL INSERTs from a multi-table Postgres DDL
+mocksmith generate --schema schema.sql --sql-dialect postgres --sql-batch-size 5 --table-rows users=10 --table-rows orders=30 --format sql --validate
 
 # Emit the full deterministic edge-case suite for a schema
 mocksmith generate --schema user.schema.json --profile edge-cases --format json
@@ -169,11 +191,13 @@ mocksmith inspect <INPUT...> \
 ---
 
 ### 3. `mocksmith validate`
-Validate JSON, JSONL, or CSV records against a JSON Schema.
+Validate JSON, JSONL, or CSV records against a JSON Schema or OpenAPI 3.0/3.1 component schema.
 
 ```bash
 mocksmith validate \
   --schema <PATH|-> \
+  [--schema-type auto|json-schema|openapi] \
+  [--component <NAME>] \
   <INPUT|-> \
   [--format auto|json|jsonl|csv] \
   [--max-errors <N>] \

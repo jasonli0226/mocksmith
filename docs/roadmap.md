@@ -39,18 +39,31 @@
 
 ---
 
-## Phase 3 — Relational Schemas, Parquet & Multi-Language Ecosystem (`v0.3.0+`)
-**Goal:** Full coverage for relational databases, OpenAPI specs, analytics pipelines, and non-Rust runtimes.
+## Phase 3A — Relational SQL DDL, FK Generation & OpenAPI 3.0/3.1 (`v0.3.0`) *(Done)*
+**Goal:** Full coverage for relational SQL DDL schemas, referentially-consistent multi-table generation, SQL `INSERT` export, and OpenAPI 3.0/3.1 specs.
 
-- [ ] SQL DDL parser (`sqlparser-rs`) with topological foreign-key ordering + SQL `INSERT` writer
-- [ ] OpenAPI 3.0 / 3.1 parser (`--component` selection + `$ref` resolution)
+- [x] SQL DDL parser (`sqlparser`) across Generic, PostgreSQL, MySQL, and SQLite dialects (`CREATE TABLE`, `ALTER TABLE ... ADD FOREIGN KEY`, Postgres `CREATE TYPE ... AS ENUM`, composite PK/UNIQUE/FK, `SERIAL`/`IDENTITY`/`AUTOINCREMENT`, `DECIMAL(p, s)`, and deterministic `CHECK` extraction)
+- [x] Streaming topological foreign-key generator (Kahn's algorithm, bounded key-pool memory, per-table deterministic seeding, 1-to-1 unique FK without replacement, join-table composite PK/UNIQUE, self-referential FKs, inline `--validate`)
+- [x] Streaming SQL `INSERT` writer (`--format sql`, `--sql-dialect`, `--sql-batch-size`) + multi-table `--out-dir` atomic writes, grouped `--format json`, and `--table` selection
+- [x] OpenAPI 3.0 / 3.1 parser (`--component`, JSON & YAML, local `$ref`, `nullable`, Draft-4 boolean exclusives, YAML JSON Schema fallback) integrated into `generate` and `validate`
+
+---
+
+## Phase 3B — Analytics, Parquet & Advanced Synthesis (`v0.4.0`)
+**Goal:** Analytics pipeline support and privacy-hardened synthesis.
+
 - [ ] Feature-gated `parquet` support (Apache Arrow batch streaming)
 - [ ] Distribution-preserving synthesis (empirical quantiles & categorical weights from `InferenceStats`)
 - [ ] Bijective FF1-style format-preserving encryption for fixed-width numeric IDs
-- [ ] Language bindings & agent packaging:
-  - [ ] Python wheel via `PyO3` + `maturin`
-  - [ ] Node.js / WASM package via `NAPI-RS`
-  - [ ] Official Agent Skill (`SKILL.md`) & optional MCP server
+
+---
+
+## Phase 3C — Multi-Language Ecosystem & Agent Packaging (`v0.5.0`)
+**Goal:** Native bindings and first-class agent distribution.
+
+- [ ] Python wheel via `PyO3` + `maturin`
+- [ ] Node.js / WASM package via `NAPI-RS`
+- [ ] Official Agent Skill (`SKILL.md`) & optional MCP server
 
 ---
 

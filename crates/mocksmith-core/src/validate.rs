@@ -444,6 +444,7 @@ fn check_string_constraints(
             "uuid" => uuid::Uuid::parse_str(s).is_ok(),
             "date" => s.parse::<jiff::civil::Date>().is_ok(),
             "date-time" => s.parse::<jiff::Timestamp>().is_ok(),
+            "time" => is_valid_hms_time(s),
             "ipv4" => s.parse::<Ipv4Addr>().is_ok(),
             "ipv6" => s.parse::<Ipv6Addr>().is_ok(),
             "uri" | "url" | "iri" => is_valid_uri(s),
@@ -459,6 +460,23 @@ fn check_string_constraints(
             });
         }
     }
+}
+
+fn is_valid_hms_time(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 8 || bytes[2] != b':' || bytes[5] != b':' {
+        return false;
+    }
+    let Ok(hour) = s[0..2].parse::<u8>() else {
+        return false;
+    };
+    let Ok(min) = s[3..5].parse::<u8>() else {
+        return false;
+    };
+    let Ok(sec) = s[6..8].parse::<u8>() else {
+        return false;
+    };
+    hour <= 23 && min <= 59 && sec <= 59
 }
 
 fn is_valid_uri(s: &str) -> bool {

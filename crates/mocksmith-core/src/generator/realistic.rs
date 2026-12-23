@@ -129,6 +129,16 @@ pub(crate) fn align_int_to_multiple(val: i64, low: i64, high: i64, mult: f64) ->
     }
 }
 
+pub(crate) fn round_to_scale(val: f64, scale: u8) -> f64 {
+    let rounded = if scale == 0 {
+        val.round()
+    } else {
+        let factor = 10_f64.powi(i32::from(scale.min(12)));
+        (val * factor).round() / factor
+    };
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
 fn generate_float(rng: &mut MockRng, c: &Constraints) -> Value {
     let (low, high) = c.effective_float_bounds();
     let mut val = rng.range_f64(low, high);
@@ -137,9 +147,15 @@ fn generate_float(rng: &mut MockRng, c: &Constraints) -> Value {
             val = (val / mult).round() * mult;
             val = val.clamp(low, high);
         }
+    } else if let Some(scale) = c.decimal_scale {
+        val = round_to_scale(val, scale).clamp(low, high);
+        val = round_to_scale(val, scale);
     } else {
         val = (val * 100.0).round() / 100.0;
         val = val.clamp(low, high);
+    }
+    if val == 0.0 {
+        val = 0.0;
     }
     let num = Number::from_f64(val).unwrap_or_else(|| Number::from(0));
     Value::Number(num)
@@ -274,6 +290,17 @@ fn generate_string(
         }
     }
 
+    if constraints.format.as_deref() == Some("byte") {
+        return generate_base64_string(rng, constraints);
+    }
+
+    if constraints.format.as_deref() == Some("time") {
+        let hour = rng.range_usize(0, 23);
+        let min = rng.range_usize(0, 59);
+        let sec = rng.range_usize(0, 59);
+        return fit_string_length(format!("{hour:02}:{min:02}:{sec:02}"), constraints);
+    }
+
     let raw = match semantic {
         Some(kind) => generate_semantic_string(rng, kind),
         None => {
@@ -284,6 +311,48 @@ fn generate_string(
     };
 
     fit_string_length(raw, constraints)
+}
+
+fn generate_base64_string(rng: &mut MockRng, constraints: &Constraints) -> String {
+    let min_len = constraints.min_len.unwrap_or(12);
+    let target_chars = match constraints.max_len {
+        Some(max_len) if max_len < 4 => return fit_string_length(String::new(), constraints),
+        Some(max_len) => {
+            let min_quads = min_len.div_ceil(4).max(1);
+            let max_quads = (max_len / 4).max(1);
+            min_quads.min(max_quads) * 4
+        }
+        None => min_len.div_ceil(4).max(3) * 4,
+    };
+    let byte_len = (target_chars / 4) * 3;
+    let mut bytes = vec![0u8; byte_len];
+    rng.fill_bytes(&mut bytes);
+    let encoded = encode_base64(&bytes);
+    fit_string_length(encoded, constraints)
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn generate_luhn_test_card(rng: &mut MockRng) -> String {

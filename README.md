@@ -3,7 +3,7 @@
 **Schema-driven synthetic data generator & referentially-consistent dataset anonymizer in Rust — built for applications, CLIs, and AI agents.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Status: v0.2.0](https://img.shields.io/badge/status-v0.2.0%20phase%202-brightgreen.svg)](docs/roadmap.md)
+[![Status: v0.3.0](https://img.shields.io/badge/status-v0.3.0%20phase%203a-brightgreen.svg)](docs/roadmap.md)
 
 `mocksmith` is a zero-dependency Rust library and standalone CLI that solves two related problems with one unified schema engine:
 
@@ -39,6 +39,24 @@ mocksmith generate \
   --validate \
   --output fixtures/users.jsonl \
   --report json
+
+# Generate validated records from an OpenAPI 3.0/3.1 YAML or JSON spec
+mocksmith generate \
+  --schema api/openapi.yaml \
+  --component Customer \
+  --rows 50 \
+  --seed 42 \
+  --validate
+
+# Generate topologically ordered SQL INSERTs from a multi-table SQL DDL
+mocksmith generate \
+  --schema db/schema.sql \
+  --sql-dialect postgres \
+  --sql-batch-size 5 \
+  --table-rows users=20 \
+  --table-rows orders=100 \
+  --format sql \
+  --validate
 
 # Generate boundary/edge-case fixtures for automated testing
 mocksmith generate \
@@ -120,6 +138,7 @@ for row in generator.take_records(100)? {
 * [AI Agent Integration Guide](docs/ai-agent-integration.md) — Token-efficient workflows, honest privacy guardrails, and agent ergonomics.
 * [Phase 1 Technical Spec](docs/phase1-spec.md) — Detailed `v0.1.0` crate design, supported JSON Schema kernel, and verification plan.
 * [Phase 2 Technical Spec](docs/phase2-spec.md) — Detailed `v0.2.0` dataset anonymizer, fail-closed TOML policy engine, salted collision guard, and streaming/Rayon design.
+* [Phase 3A Technical Spec](docs/phase3a-spec.md) — Detailed `v0.3.0` SQL DDL parser, streaming topological FK generator, SQL `INSERT` writer, and OpenAPI 3.0/3.1 parser.
 * [Changelog](CHANGELOG.md) — Release history and behavior-change notes.
 * [Roadmap](docs/roadmap.md) — Phased delivery milestones and non-goals.
 

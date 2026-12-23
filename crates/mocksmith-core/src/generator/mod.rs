@@ -1,6 +1,7 @@
 pub mod data;
 pub mod edge_cases;
 pub mod realistic;
+pub mod relational;
 
 use std::collections::{HashMap, HashSet};
 
@@ -187,9 +188,9 @@ impl Generator {
         self.row_index += 1;
 
         match self.options.profile {
-            Profile::Realistic => self.generate_realistic_record(),
+            Profile::Realistic => self.generate_realistic_record(idx),
             Profile::EdgeCases => Ok(edge_cases::generate_edge_record(&self.model, idx)),
-            Profile::Minimal => Ok(generate_minimal_record(&self.model)),
+            Profile::Minimal => generate_minimal_record(&self.model, idx),
         }
     }
 
@@ -202,7 +203,7 @@ impl Generator {
         Ok(out)
     }
 
-    fn generate_realistic_record(&mut self) -> Result<Value> {
+    fn generate_realistic_record(&mut self, row_index: usize) -> Result<Value> {
         let mut map = Map::with_capacity(self.model.fields.len());
         let fields = self.model.fields.clone();
         let required = self.model.required.clone();
@@ -211,7 +212,13 @@ impl Generator {
             let is_required = required.iter().any(|r| r == name);
             let null_ratio = self.options.hints.null_ratios.get(name).copied();
 
-            let mut val = realistic::generate_field(&mut self.rng, field, is_required, null_ratio)?;
+            let mut val = if field.constraints.auto_increment
+                && matches!(field.ty, crate::ir::FieldType::Integer)
+            {
+                auto_increment_value(name, field, row_index)?
+            } else {
+                realistic::generate_field(&mut self.rng, field, is_required, null_ratio)?
+            };
 
             if field.constraints.unique {
                 let seen = self.unique_seen.entry(name.clone()).or_default();
@@ -225,7 +232,11 @@ impl Generator {
                     if attempts > 32 {
                         let mut resolved = false;
                         for offset in 0..1024usize {
-                            let candidate = disambiguate_unique(&val, seen.len() + offset);
+                            let Some(candidate) =
+                                disambiguate_unique(&val, field, seen.len() + offset)
+                            else {
+                                break;
+                            };
                             let key2 = serde_json::to_string(&candidate).unwrap_or_default();
                             if seen.insert(key2) {
                                 val = candidate;
@@ -251,27 +262,123 @@ impl Generator {
     }
 }
 
-fn disambiguate_unique(val: &Value, seq: usize) -> Value {
+pub(crate) fn auto_increment_value(
+    field_name: &str,
+    field: &crate::ir::FieldSchema,
+    row_index: usize,
+) -> Result<Value> {
+    let start = match (
+        field.constraints.min_int,
+        field.constraints.exclusive_min_int,
+    ) {
+        (Some(a), Some(b)) => a.max(b.saturating_add(1)),
+        (Some(a), None) => a,
+        (None, Some(b)) => b.saturating_add(1),
+        (None, None) => 1,
+    };
+    let offset = i64::try_from(row_index).map_err(|_| {
+        crate::error::MocksmithError::Generation(format!(
+            "auto_increment sequence overflow on field '{field_name}'"
+        ))
+    })?;
+    let val = start.checked_add(offset).ok_or_else(|| {
+        crate::error::MocksmithError::Generation(format!(
+            "auto_increment sequence overflow on field '{field_name}'"
+        ))
+    })?;
+    if let Some(max) = field.constraints.max_int {
+        if val > max {
+            return Err(crate::error::MocksmithError::Generation(format!(
+                "auto_increment sequence for field '{field_name}' exceeded maximum bound {max}"
+            )));
+        }
+    }
+    if let Some(emax) = field.constraints.exclusive_max_int {
+        if val >= emax {
+            return Err(crate::error::MocksmithError::Generation(format!(
+                "auto_increment sequence for field '{field_name}' exceeded exclusive maximum bound {emax}"
+            )));
+        }
+    }
+    Ok(Value::Number(serde_json::Number::from(val)))
+}
+
+pub(crate) fn disambiguate_unique(
+    val: &Value,
+    field: &crate::ir::FieldSchema,
+    seq: usize,
+) -> Option<Value> {
     match val {
-        Value::String(s) => Value::String(format!("{s}_{seq}")),
+        Value::String(s) => {
+            let suffix = format!("_{seq}");
+            let mut candidate = if let Some(max_len) = field.constraints.max_len {
+                let suffix_len = suffix.chars().count();
+                if suffix_len <= max_len {
+                    let prefix_budget = max_len - suffix_len;
+                    let prefix: String = s.chars().take(prefix_budget).collect();
+                    format!("{prefix}{suffix}")
+                } else {
+                    let compact = format_base36(seq);
+                    if compact.chars().count() > max_len {
+                        return None;
+                    }
+                    compact
+                }
+            } else {
+                format!("{s}{suffix}")
+            };
+            if let Some(min_len) = field.constraints.min_len {
+                while candidate.chars().count() < min_len {
+                    candidate.push('0');
+                }
+            }
+            Some(Value::String(candidate))
+        }
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
-                Value::Number(serde_json::Number::from(i.saturating_add(seq as i64)))
+                let (low, high) = field.constraints.effective_int_bounds();
+                let next = i.checked_add(seq as i64)?;
+                if next >= low && next <= high {
+                    Some(Value::Number(serde_json::Number::from(next)))
+                } else {
+                    None
+                }
             } else {
-                Value::Number(n.clone())
+                Some(Value::Number(n.clone()))
             }
         }
-        other => other.clone(),
+        other => Some(other.clone()),
     }
 }
 
-fn generate_minimal_record(model: &ModelSchema) -> Value {
+fn format_base36(mut n: usize) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if n == 0 {
+        return "0".to_string();
+    }
+    let mut chars = Vec::new();
+    while n > 0 {
+        chars.push(DIGITS[n % 36] as char);
+        n /= 36;
+    }
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn generate_minimal_record(model: &ModelSchema, row_index: usize) -> Result<Value> {
     let mut map = Map::new();
     let emit_all = model.required.is_empty();
     for (name, field) in &model.fields {
         if emit_all || model.is_required(name) {
-            map.insert(name.clone(), edge_cases::minimal_value(field));
+            let val = if field.constraints.auto_increment
+                && matches!(field.ty, crate::ir::FieldType::Integer)
+            {
+                auto_increment_value(name, field, row_index)?
+            } else {
+                edge_cases::minimal_value(field)
+            };
+            map.insert(name.clone(), val);
         }
     }
-    Value::Object(map)
+    Ok(Value::Object(map))
 }
