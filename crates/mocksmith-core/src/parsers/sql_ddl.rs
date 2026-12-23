@@ -13,8 +13,7 @@ use sqlparser::parser::Parser;
 
 use crate::error::{MocksmithError, Result};
 use crate::ir::{
-    CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,
-    SchemaGraph, SemanticKind,
+    Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation, SchemaGraph, SemanticKind,
 };
 use crate::semantic::infer_semantic_from_name;
 
@@ -96,9 +95,13 @@ pub fn parse_sql_ddl_str(input: &str, dialect: SqlDialect) -> Result<SqlParseRes
                 }
                 // Also register unqualified short name if schema-qualified (e.g., public.status)
                 if let Some((_, short)) = lower.rsplit_once('.') {
-                    custom_enums
-                        .entry(short.to_string())
-                        .or_insert_with(|| values.clone());
+                    if custom_enums.contains_key(short) {
+                        warnings.push(format!(
+                            "enum type '{type_name}': unqualified short name '{short}' already registered; keeping earlier definition (reference schema-qualified name explicitly)"
+                        ));
+                    } else {
+                        custom_enums.insert(short.to_string(), values.clone());
+                    }
                 }
                 custom_enums.insert(lower, values);
             }
@@ -226,15 +229,22 @@ pub fn parse_sql_ddl_str(input: &str, dialect: SqlDialect) -> Result<SqlParseRes
             .clone();
         let model = models.get_mut(&table_name).expect("table exists in models");
         for op in operations {
-            if let AlterTableOperation::AddConstraint(constraint) = op {
-                apply_table_constraint(
-                    &table_name,
-                    &constraint,
-                    model,
-                    &table_cols,
-                    &mut pending_fks,
-                    &mut warnings,
-                )?;
+            match op {
+                AlterTableOperation::AddConstraint(constraint) => {
+                    apply_table_constraint(
+                        &table_name,
+                        &constraint,
+                        model,
+                        &table_cols,
+                        &mut pending_fks,
+                        &mut warnings,
+                    )?;
+                }
+                other => {
+                    warnings.push(format!(
+                        "table '{table_name}': skipped unsupported ALTER TABLE operation ({other})"
+                    ));
+                }
             }
         }
         // Recompute `required` in case ALTER TABLE added PRIMARY KEY
@@ -346,6 +356,15 @@ fn normalize_object_name(name: &ObjectName) -> Result<String> {
             message: "empty SQL object name".to_string(),
         });
     }
+    if parts.iter().any(|p| p.contains('.')) {
+        return Err(MocksmithError::SchemaParse {
+            pointer: "/sql".to_string(),
+            message: format!(
+                "SQL identifier '{}' contains a literal '.' inside a single identifier segment, which is unsupported",
+                parts.join(".")
+            ),
+        });
+    }
     Ok(parts.join("."))
 }
 
@@ -428,13 +447,17 @@ fn build_column_field(
                 generation_expr,
                 ..
             } => {
-                if (generation_expr.is_none()
-                    || matches!(generated_as, GeneratedAs::Always | GeneratedAs::ByDefault))
+                if generation_expr.is_none()
+                    && matches!(generated_as, GeneratedAs::Always | GeneratedAs::ByDefault)
                     && matches!(ty, FieldType::Integer)
                 {
                     constraints.auto_increment = true;
                     constraints.unique = true;
                     nullable = false;
+                } else if generation_expr.is_some() {
+                    warnings.push(format!(
+                        "column '{table_name}.{col_name}': expression-based GENERATED column treated as a regular column (not auto-increment)"
+                    ));
                 }
             }
             ColumnOption::DialectSpecific(tokens) => {
@@ -611,7 +634,7 @@ fn map_sql_data_type(
         DataType::Date => Ok((FieldType::Date, c, true)),
         DataType::Timestamp(_, _) | DataType::Datetime(_) => Ok((FieldType::DateTime, c, true)),
         DataType::Time(_, _) => {
-            c.pattern = Some(CompiledPattern::compile(r"^\d{2}:\d{2}:\d{2}$", &pointer)?);
+            c.format = Some("time".to_string());
             Ok((FieldType::String, c, true))
         }
         DataType::JSON | DataType::JSONB => {
@@ -786,8 +809,14 @@ fn apply_check_expr(
                 expr_to_number(high),
             ) {
                 if let Some(field) = model.fields.get_mut(&col) {
-                    tighten_min(&mut field.constraints, lo, false);
-                    tighten_max(&mut field.constraints, hi, false);
+                    if matches!(field.ty, FieldType::Integer | FieldType::Float) {
+                        tighten_min(&field.ty, &mut field.constraints, lo, false);
+                        tighten_max(&field.ty, &mut field.constraints, hi, false);
+                        return;
+                    }
+                    warnings.push(format!(
+                        "table '{table_name}': skipped numeric CHECK BETWEEN on non-numeric column '{col}'"
+                    ));
                     return;
                 }
             }
@@ -806,7 +835,27 @@ fn apply_check_expr(
                 if let Some(vals) = literals {
                     if !vals.is_empty() {
                         if let Some(field) = model.fields.get_mut(&col) {
+                            let had_bounds = field.constraints.min_int.is_some()
+                                || field.constraints.max_int.is_some()
+                                || field.constraints.min_float.is_some()
+                                || field.constraints.max_float.is_some()
+                                || field.constraints.pattern.is_some();
+                            if had_bounds {
+                                warnings.push(format!(
+                                    "table '{table_name}': CHECK IN on column '{col}' overrides earlier numeric/pattern bounds"
+                                ));
+                            }
                             field.ty = FieldType::Enum(vals);
+                            field.semantic = None;
+                            field.pii_class = PiiClass::None;
+                            if let Some(def) = &field.default_value {
+                                if !crate::validate::validate_field(def, field, "/").is_empty() {
+                                    warnings.push(format!(
+                                        "table '{table_name}': DEFAULT on column '{col}' is not in CHECK IN set; clearing default"
+                                    ));
+                                    field.default_value = None;
+                                }
+                            }
                             return;
                         }
                     }
@@ -817,8 +866,15 @@ fn apply_check_expr(
             ));
         }
         Expr::BinaryOp { left, op, right } => {
-            if apply_comparison_check(left, op, right, model, table_cols) {
-                return;
+            match apply_comparison_check(left, op, right, model, table_cols) {
+                CheckApplyOutcome::Applied => return,
+                CheckApplyOutcome::NonNumericColumn(col) => {
+                    warnings.push(format!(
+                        "table '{table_name}': skipped numeric CHECK comparison on non-numeric column '{col}'"
+                    ));
+                    return;
+                }
+                CheckApplyOutcome::Unsupported => {}
             }
             warnings.push(format!(
                 "table '{table_name}': skipped unsupported CHECK expression"
@@ -832,13 +888,19 @@ fn apply_check_expr(
     }
 }
 
+enum CheckApplyOutcome {
+    Applied,
+    NonNumericColumn(String),
+    Unsupported,
+}
+
 fn apply_comparison_check(
     left: &Expr,
     op: &BinaryOperator,
     right: &Expr,
     model: &mut ModelSchema,
     table_cols: &HashMap<String, String>,
-) -> bool {
+) -> CheckApplyOutcome {
     let normalized = if let (Some(col), Some(num)) =
         (expr_column_name(left, table_cols), expr_to_number(right))
     {
@@ -851,7 +913,7 @@ fn apply_comparison_check(
             BinaryOperator::GtEq => BinaryOperator::LtEq,
             BinaryOperator::Lt => BinaryOperator::Gt,
             BinaryOperator::LtEq => BinaryOperator::GtEq,
-            _ => return false,
+            _ => return CheckApplyOutcome::Unsupported,
         };
         Some((col, flipped, num))
     } else {
@@ -859,30 +921,33 @@ fn apply_comparison_check(
     };
 
     let Some((col, op, num)) = normalized else {
-        return false;
+        return CheckApplyOutcome::Unsupported;
     };
     let Some(field) = model.fields.get_mut(&col) else {
-        return false;
+        return CheckApplyOutcome::Unsupported;
     };
+    if !matches!(field.ty, FieldType::Integer | FieldType::Float) {
+        return CheckApplyOutcome::NonNumericColumn(col);
+    }
 
     match op {
         BinaryOperator::GtEq => {
-            tighten_min(&mut field.constraints, num, false);
-            true
+            tighten_min(&field.ty, &mut field.constraints, num, false);
+            CheckApplyOutcome::Applied
         }
         BinaryOperator::Gt => {
-            tighten_min(&mut field.constraints, num, true);
-            true
+            tighten_min(&field.ty, &mut field.constraints, num, true);
+            CheckApplyOutcome::Applied
         }
         BinaryOperator::LtEq => {
-            tighten_max(&mut field.constraints, num, false);
-            true
+            tighten_max(&field.ty, &mut field.constraints, num, false);
+            CheckApplyOutcome::Applied
         }
         BinaryOperator::Lt => {
-            tighten_max(&mut field.constraints, num, true);
-            true
+            tighten_max(&field.ty, &mut field.constraints, num, true);
+            CheckApplyOutcome::Applied
         }
-        _ => false,
+        _ => CheckApplyOutcome::Unsupported,
     }
 }
 
@@ -892,47 +957,75 @@ enum NumericBound {
     Float(f64),
 }
 
-fn tighten_min(c: &mut Constraints, bound: NumericBound, exclusive: bool) {
-    match bound {
-        NumericBound::Int(i) => {
+fn tighten_min(ty: &FieldType, c: &mut Constraints, bound: NumericBound, exclusive: bool) {
+    match (ty, bound) {
+        (FieldType::Integer, NumericBound::Int(i)) => {
             if exclusive {
                 c.exclusive_min_int = Some(c.exclusive_min_int.map_or(i, |prev| prev.max(i)));
-                c.exclusive_min_float =
-                    Some(c.exclusive_min_float.map_or(i as f64, |p| p.max(i as f64)));
             } else {
                 c.min_int = Some(c.min_int.map_or(i, |prev| prev.max(i)));
-                c.min_float = Some(c.min_float.map_or(i as f64, |p| p.max(i as f64)));
             }
         }
-        NumericBound::Float(f) => {
+        (FieldType::Integer, NumericBound::Float(f)) => {
+            let i = f.ceil() as i64;
+            if exclusive && (f.fract()).abs() < f64::EPSILON {
+                c.exclusive_min_int = Some(c.exclusive_min_int.map_or(i, |prev| prev.max(i)));
+            } else {
+                c.min_int = Some(c.min_int.map_or(i, |prev| prev.max(i)));
+            }
+        }
+        (FieldType::Float, NumericBound::Int(i)) => {
+            let f = i as f64;
             if exclusive {
                 c.exclusive_min_float = Some(c.exclusive_min_float.map_or(f, |p| p.max(f)));
             } else {
                 c.min_float = Some(c.min_float.map_or(f, |p| p.max(f)));
             }
         }
+        (FieldType::Float, NumericBound::Float(f)) => {
+            if exclusive {
+                c.exclusive_min_float = Some(c.exclusive_min_float.map_or(f, |p| p.max(f)));
+            } else {
+                c.min_float = Some(c.min_float.map_or(f, |p| p.max(f)));
+            }
+        }
+        _ => {}
     }
 }
 
-fn tighten_max(c: &mut Constraints, bound: NumericBound, exclusive: bool) {
-    match bound {
-        NumericBound::Int(i) => {
+fn tighten_max(ty: &FieldType, c: &mut Constraints, bound: NumericBound, exclusive: bool) {
+    match (ty, bound) {
+        (FieldType::Integer, NumericBound::Int(i)) => {
             if exclusive {
                 c.exclusive_max_int = Some(c.exclusive_max_int.map_or(i, |prev| prev.min(i)));
-                c.exclusive_max_float =
-                    Some(c.exclusive_max_float.map_or(i as f64, |p| p.min(i as f64)));
             } else {
                 c.max_int = Some(c.max_int.map_or(i, |prev| prev.min(i)));
-                c.max_float = Some(c.max_float.map_or(i as f64, |p| p.min(i as f64)));
             }
         }
-        NumericBound::Float(f) => {
+        (FieldType::Integer, NumericBound::Float(f)) => {
+            let i = f.floor() as i64;
+            if exclusive && (f.fract()).abs() < f64::EPSILON {
+                c.exclusive_max_int = Some(c.exclusive_max_int.map_or(i, |prev| prev.min(i)));
+            } else {
+                c.max_int = Some(c.max_int.map_or(i, |prev| prev.min(i)));
+            }
+        }
+        (FieldType::Float, NumericBound::Int(i)) => {
+            let f = i as f64;
             if exclusive {
                 c.exclusive_max_float = Some(c.exclusive_max_float.map_or(f, |p| p.min(f)));
             } else {
                 c.max_float = Some(c.max_float.map_or(f, |p| p.min(f)));
             }
         }
+        (FieldType::Float, NumericBound::Float(f)) => {
+            if exclusive {
+                c.exclusive_max_float = Some(c.exclusive_max_float.map_or(f, |p| p.min(f)));
+            } else {
+                c.max_float = Some(c.max_float.map_or(f, |p| p.min(f)));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1146,5 +1239,46 @@ mod tests {
         "#;
         let err = parse_sql_ddl_str(bad_fk, SqlDialect::Generic).unwrap_err();
         assert!(matches!(err, MocksmithError::SchemaParse { .. }));
+
+        // Literal dot inside a single quoted identifier segment fails closed
+        let dotted = r#"CREATE TABLE "my.table" (id INT PRIMARY KEY);"#;
+        let err = parse_sql_ddl_str(dotted, SqlDialect::Postgres).unwrap_err();
+        assert!(matches!(err, MocksmithError::SchemaParse { .. }));
+    }
+
+    #[test]
+    fn computed_generated_column_is_not_auto_increment_and_check_bounds_are_type_scoped() {
+        let ddl = r#"
+            CREATE TABLE line_items (
+                id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                qty INT NOT NULL CHECK (qty >= 1 AND qty <= 100),
+                total INT GENERATED ALWAYS AS (qty * 10) STORED,
+                status VARCHAR(16) NOT NULL DEFAULT 'invalid' CHECK (status IN ('open', 'closed')),
+                run_at TIME NOT NULL
+            );
+        "#;
+        let parsed = parse_sql_ddl_str(ddl, SqlDialect::Postgres).expect("valid ddl");
+        let tbl = &parsed.graph.models["line_items"];
+        assert!(tbl.fields["id"].constraints.auto_increment);
+        assert!(!tbl.fields["total"].constraints.auto_increment);
+        // Integer CHECK sets *_int bounds only (not noisy *_float bounds)
+        assert_eq!(tbl.fields["qty"].constraints.min_int, Some(1));
+        assert_eq!(tbl.fields["qty"].constraints.min_float, None);
+        // Invalid DEFAULT cleared after CHECK IN
+        assert_eq!(tbl.fields["status"].default_value, None);
+        assert_eq!(
+            tbl.fields["run_at"].constraints.format.as_deref(),
+            Some("time")
+        );
+        assert!(parsed.warnings.len() >= 2);
+        // Validate strict TIME range (00:00:00-23:59:59)
+        let bad_time = serde_json::json!({
+            "id": 1, "qty": 2, "total": 20, "status": "open", "run_at": "99:99:99"
+        });
+        assert!(!crate::validate::validate_record(&bad_time, &parsed.graph, 0).is_empty());
+        let ok_time = serde_json::json!({
+            "id": 1, "qty": 2, "total": 20, "status": "open", "run_at": "23:59:59"
+        });
+        assert!(crate::validate::validate_record(&ok_time, &parsed.graph, 0).is_empty());
     }
 }

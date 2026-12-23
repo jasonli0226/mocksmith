@@ -7,14 +7,20 @@ use crate::parsers::json_schema::{SchemaFlavor, parse_model_node};
 /// Parse a JSON or YAML document string into a [`serde_json::Value`].
 pub fn parse_yaml_or_json_value(input: &str) -> Result<Value> {
     let trimmed = input.trim_start_matches('\u{feff}').trim_start();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            return Ok(val);
+    let json_err = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(val) => return Ok(val),
+            Err(err) => Some(err),
         }
-    }
-    serde_yaml_ng::from_str::<Value>(trimmed).map_err(|err| MocksmithError::SchemaParse {
+    } else {
+        None
+    };
+    serde_yaml_ng::from_str::<Value>(trimmed).map_err(|yaml_err| MocksmithError::SchemaParse {
         pointer: "/".to_string(),
-        message: format!("invalid JSON/YAML syntax: {err}"),
+        message: match json_err {
+            Some(je) => format!("invalid JSON/YAML syntax (JSON: {je}; YAML: {yaml_err})"),
+            None => format!("invalid YAML syntax: {yaml_err}"),
+        },
     })
 }
 

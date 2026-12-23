@@ -54,7 +54,7 @@ impl<W: Write> SqlInsertWriter<W> {
         let quoted_table = quote_identifier(table_name, options.dialect);
         let quoted_columns_list = columns
             .iter()
-            .map(|c| quote_identifier(c, options.dialect))
+            .map(|c| quote_column_identifier(c, options.dialect))
             .collect::<Vec<_>>()
             .join(", ");
 
@@ -166,7 +166,7 @@ impl<W: Write> MultiTableSqlWriter<W> {
         let quoted_table = quote_identifier(table_name, self.dialect);
         let quoted_columns_list = columns
             .iter()
-            .map(|c| quote_identifier(c, self.dialect))
+            .map(|c| quote_column_identifier(c, self.dialect))
             .collect::<Vec<_>>()
             .join(", ");
         self.current_table = Some(ActiveSqlTable {
@@ -274,13 +274,10 @@ impl<W: Write> MultiTableJsonWriter<W> {
     pub fn begin_table(&mut self, table_name: &str) -> Result<()> {
         if self.in_table {
             if self.rows_in_table > 0 {
-                self.out.write_all(b"\n  ]").map_err(map_limit_err)?;
+                self.out.write_all(b"\n  ],\n  ").map_err(map_limit_err)?;
             } else {
-                self.out.write_all(b"]").map_err(map_limit_err)?;
+                self.out.write_all(b"],\n  ").map_err(map_limit_err)?;
             }
-        }
-        if self.tables_opened > 0 {
-            self.out.write_all(b",\n  ").map_err(map_limit_err)?;
         } else {
             self.out.write_all(b"\n  ").map_err(map_limit_err)?;
         }
@@ -344,15 +341,20 @@ fn select_columns(model: &ModelSchema, profile: Profile) -> Vec<String> {
     }
 }
 
-/// Quote a SQL identifier (splitting schema-qualified `schema.table` on `.`).
+/// Quote a single SQL identifier segment without splitting on `.` (used for column names).
+pub fn quote_column_identifier(name: &str, dialect: SqlDialect) -> String {
+    match dialect {
+        SqlDialect::Mysql => format!("`{}`", name.replace('`', "``")),
+        SqlDialect::Generic | SqlDialect::Postgres | SqlDialect::Sqlite => {
+            format!("\"{}\"", name.replace('"', "\"\""))
+        }
+    }
+}
+
+/// Quote a SQL table identifier (splitting schema-qualified `schema.table` on `.`).
 pub fn quote_identifier(name: &str, dialect: SqlDialect) -> String {
     name.split('.')
-        .map(|seg| match dialect {
-            SqlDialect::Mysql => format!("`{}`", seg.replace('`', "``")),
-            SqlDialect::Generic | SqlDialect::Postgres | SqlDialect::Sqlite => {
-                format!("\"{}\"", seg.replace('"', "\"\""))
-            }
-        })
+        .map(|seg| quote_column_identifier(seg, dialect))
         .collect::<Vec<_>>()
         .join(".")
 }

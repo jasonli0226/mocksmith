@@ -365,6 +365,8 @@ struct TableGenContext<'a> {
     seen_val_tuples: Vec<HashSet<String>>,
     /// Pre-shuffled without-replacement parent row index queues for 1-to-1 unique non-self FKs.
     unique_fk_pools: HashMap<usize, Vec<usize>>,
+    /// Columns targeted by a self-referential FK on this table (must stay immutable once populated).
+    self_fk_target_cols: HashSet<String>,
 }
 
 impl<'a> TableGenContext<'a> {
@@ -375,10 +377,31 @@ impl<'a> TableGenContext<'a> {
         key_pool: &HashMap<KeyPoolKey, KeyPoolEntry>,
         rng: &mut MockRng,
     ) -> Self {
-        let mut fk_cols = HashSet::new();
+        // Order non-self FKs before self-referential FKs so any self-FK whose `to_fields`
+        // come from a non-self FK (e.g. `id REFERENCES parent(id), parent_id REFERENCES self(id)`)
+        // always sees finalized `to_fields` on row 0.
+        let mut ordered_relations: Vec<&'a Relation> = Vec::with_capacity(relations.len());
         for rel in relations {
+            if !rel.is_self_referential() {
+                ordered_relations.push(*rel);
+            }
+        }
+        for rel in relations {
+            if rel.is_self_referential() {
+                ordered_relations.push(*rel);
+            }
+        }
+
+        let mut fk_cols = HashSet::new();
+        let mut self_fk_target_cols = HashSet::new();
+        for rel in &ordered_relations {
             for col in &rel.from_fields {
                 fk_cols.insert(col.clone());
+            }
+            if rel.is_self_referential() {
+                for col in &rel.to_fields {
+                    self_fk_target_cols.insert(col.clone());
+                }
             }
         }
 
@@ -409,7 +432,7 @@ impl<'a> TableGenContext<'a> {
 
         // Identify 1-to-1 unique non-self FKs where a unique group consists solely of this FK's columns
         let mut unique_fk_pools = HashMap::new();
-        for (rel_idx, rel) in relations.iter().enumerate() {
+        for (rel_idx, rel) in ordered_relations.iter().enumerate() {
             if rel.is_self_referential() {
                 continue;
             }
@@ -440,7 +463,7 @@ impl<'a> TableGenContext<'a> {
         Self {
             table_name,
             model,
-            relations: relations.to_vec(),
+            relations: ordered_relations,
             fk_cols,
             non_fk_unique_groups,
             fk_unique_groups,
@@ -449,6 +472,7 @@ impl<'a> TableGenContext<'a> {
             seen_fk_tuples,
             seen_val_tuples,
             unique_fk_pools,
+            self_fk_target_cols,
         }
     }
 
@@ -585,6 +609,28 @@ impl<'a> TableGenContext<'a> {
             }
         }
 
+        // Collect non-FK columns that participate in mixed FK+non-FK unique groups (e.g. UNIQUE(user_id, code))
+        // and are safe to resample without mutating auto_increment, single-column non-FK unique, or self-FK targets.
+        let mut non_fk_in_non_fk_unique: HashSet<&str> = HashSet::new();
+        for g in &self.non_fk_unique_groups {
+            for col in g {
+                non_fk_in_non_fk_unique.insert(col.as_str());
+            }
+        }
+        let mut resamplable_mixed_cols: Vec<String> = Vec::new();
+        for g in &self.fk_unique_groups {
+            for col in g {
+                if !self.fk_cols.contains(col)
+                    && !self.self_fk_target_cols.contains(col)
+                    && !non_fk_in_non_fk_unique.contains(col.as_str())
+                    && !self.model.fields[col].constraints.auto_increment
+                    && !resamplable_mixed_cols.contains(col)
+                {
+                    resamplable_mixed_cols.push(col.clone());
+                }
+            }
+        }
+
         let mut attempts = 0usize;
         loop {
             for &rel_idx in &non_queue_rels {
@@ -595,6 +641,14 @@ impl<'a> TableGenContext<'a> {
                 };
                 self.assign_relation(rel_idx, map, row_idx, sample_profile, key_pool, rng)?;
             }
+            if attempts > 0 {
+                for col in &resamplable_mixed_cols {
+                    let field = &self.model.fields[col];
+                    let val =
+                        generate_single_column_value(col, field, row_idx, Profile::Realistic, rng)?;
+                    map.insert(col.clone(), val);
+                }
+            }
 
             if self.all_fk_unique_groups_available(map) {
                 self.commit_fk_unique_groups(map);
@@ -604,6 +658,23 @@ impl<'a> TableGenContext<'a> {
             attempts += 1;
             if attempts > 32 {
                 break;
+            }
+        }
+
+        // Deterministic disambiguation on mixed non-FK columns (e.g., UNIQUE(user_id, token))
+        if let Some(col) = resamplable_mixed_cols.last() {
+            let field = &self.model.fields[col];
+            let base_val = map[col].clone();
+            for offset in 0..2048usize {
+                let Some(candidate) = disambiguate_unique(&base_val, field, row_idx + offset + 1)
+                else {
+                    break;
+                };
+                map.insert(col.clone(), candidate);
+                if self.all_fk_unique_groups_available(map) {
+                    self.commit_fk_unique_groups(map);
+                    return Ok(());
+                }
             }
         }
 
@@ -1150,5 +1221,58 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, MocksmithError::Generation(_)));
+    }
+
+    #[test]
+    fn self_fk_targeting_fk_column_and_mixed_fk_unique_group_succeed() {
+        let ddl = r#"
+            CREATE TABLE base_entities (
+                id SERIAL PRIMARY KEY
+            );
+            CREATE TABLE hierarchy (
+                id INTEGER PRIMARY KEY REFERENCES base_entities(id),
+                parent_id INTEGER NOT NULL REFERENCES hierarchy(id)
+            );
+            CREATE TABLE scoped_tokens (
+                id SERIAL PRIMARY KEY,
+                entity_id INTEGER NOT NULL REFERENCES base_entities(id),
+                code VARCHAR(6) NOT NULL,
+                UNIQUE (entity_id, code)
+            );
+        "#;
+        let parsed = parse_sql_ddl_str(ddl, SqlDialect::Postgres).unwrap();
+        let mut table_rows = IndexMap::new();
+        table_rows.insert("base_entities".into(), 1);
+        table_rows.insert("hierarchy".into(), 1);
+        table_rows.insert("scoped_tokens".into(), 5);
+
+        let ds = generate_relational(
+            &parsed.graph,
+            &RelationalGenerateOptions {
+                seed_source: SeedSource::Seeded(42),
+                profile: Profile::Realistic,
+                table_rows,
+                validate: true,
+                ..Default::default()
+            },
+        )
+        .expect("self-FK on FK column and mixed UNIQUE(fk, col) must succeed");
+
+        assert_eq!(
+            ds.summary.violation_count, 0,
+            "{:?}",
+            ds.summary.sample_violations
+        );
+        assert_eq!(ds.tables["hierarchy"][0]["id"], Value::Number(1.into()));
+        assert_eq!(
+            ds.tables["hierarchy"][0]["parent_id"],
+            Value::Number(1.into())
+        );
+        assert_eq!(ds.tables["scoped_tokens"].len(), 5);
+        let codes: HashSet<&str> = ds.tables["scoped_tokens"]
+            .iter()
+            .map(|r| r["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes.len(), 5);
     }
 }

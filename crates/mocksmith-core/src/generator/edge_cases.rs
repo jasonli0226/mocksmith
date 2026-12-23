@@ -203,6 +203,12 @@ fn string_edge_candidates(field: &FieldSchema) -> Vec<Value> {
                 Value::String("bW9ja3NtaXRo".to_string()),
             ];
         }
+        Some("time") => {
+            return vec![
+                Value::String("00:00:00".to_string()),
+                Value::String("23:59:59".to_string()),
+            ];
+        }
         _ => {}
     }
 

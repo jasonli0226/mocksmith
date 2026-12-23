@@ -294,6 +294,13 @@ fn generate_string(
         return generate_base64_string(rng, constraints);
     }
 
+    if constraints.format.as_deref() == Some("time") {
+        let hour = rng.range_usize(0, 23);
+        let min = rng.range_usize(0, 59);
+        let sec = rng.range_usize(0, 59);
+        return fit_string_length(format!("{hour:02}:{min:02}:{sec:02}"), constraints);
+    }
+
     let raw = match semantic {
         Some(kind) => generate_semantic_string(rng, kind),
         None => {
