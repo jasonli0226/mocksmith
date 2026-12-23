@@ -24,7 +24,9 @@ pub use generator::relational::{
 };
 pub use generator::{GenerateOptions, Generator, Profile, SeedSource};
 pub use io::{
-    OutputFormat, RecordReader, RecordWriter, create_dynamic_writer, create_reader, create_writer,
+    MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, RecordReader, RecordWriter,
+    SqlInsertWriter, SqlWriterOptions, create_dynamic_writer, create_reader, create_writer,
+    create_writer_with_sql, validate_safe_output_stem,
 };
 pub use ir::{
     CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,

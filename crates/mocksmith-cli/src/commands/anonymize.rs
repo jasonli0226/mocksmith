@@ -530,6 +530,11 @@ fn infer_auto_policy(
             OutputFormat::Csv => SchemaInputFormat::Csv,
             OutputFormat::Json => SchemaInputFormat::Json,
             OutputFormat::Jsonl => SchemaInputFormat::Jsonl,
+            OutputFormat::Sql => {
+                return Err(MocksmithError::InvalidArgument(
+                    "SQL format is not supported as an anonymize input".to_string(),
+                ));
+            }
         };
         let path_opt = if target.input.path == "-" {
             None
@@ -750,6 +755,7 @@ fn format_extension(fmt: OutputFormat) -> &'static str {
         OutputFormat::Csv => "csv",
         OutputFormat::Json => "json",
         OutputFormat::Jsonl => "jsonl",
+        OutputFormat::Sql => "sql",
     }
 }
 

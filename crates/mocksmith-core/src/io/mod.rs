@@ -1,8 +1,10 @@
 pub mod csv;
 pub mod json;
 pub mod reader;
+pub mod sql;
 
 pub use reader::{RecordReader, create_reader};
+pub use sql::{MultiTableJsonWriter, MultiTableSqlWriter, SqlInsertWriter, SqlWriterOptions};
 
 use std::io::Write;
 
@@ -20,6 +22,7 @@ pub enum OutputFormat {
     #[default]
     Jsonl,
     Csv,
+    Sql,
 }
 
 /// Counting wrapper enforcing optional `--max-bytes` limits.
@@ -70,7 +73,7 @@ pub trait RecordWriter {
     fn finish(self: Box<Self>) -> Result<u64>;
 }
 
-/// Create a streaming [`RecordWriter`] for the requested format.
+/// Create a streaming [`RecordWriter`] for the requested format (uses default SQL options when `format == Sql`).
 pub fn create_writer<W: Write + 'static>(
     writer: W,
     format: OutputFormat,
@@ -78,12 +81,37 @@ pub fn create_writer<W: Write + 'static>(
     profile: Profile,
     max_bytes: Option<u64>,
 ) -> Result<Box<dyn RecordWriter>> {
+    create_writer_with_sql(
+        writer,
+        format,
+        model,
+        profile,
+        max_bytes,
+        &SqlWriterOptions::default(),
+    )
+}
+
+/// Create a streaming [`RecordWriter`] with explicit SQL dialect/table/batch options.
+pub fn create_writer_with_sql<W: Write + 'static>(
+    writer: W,
+    format: OutputFormat,
+    model: &ModelSchema,
+    profile: Profile,
+    max_bytes: Option<u64>,
+    sql_options: &SqlWriterOptions,
+) -> Result<Box<dyn RecordWriter>> {
     let limited = LimitedWriter::new(writer, max_bytes);
     match format {
         OutputFormat::Json => Ok(Box::new(json::JsonArrayWriter::new(limited)?)),
         OutputFormat::Jsonl => Ok(Box::new(json::JsonlWriter::new(limited))),
         OutputFormat::Csv => Ok(Box::new(csv::CsvRecordWriter::new(
             limited, model, profile,
+        )?)),
+        OutputFormat::Sql => Ok(Box::new(sql::SqlInsertWriter::new(
+            limited,
+            model,
+            profile,
+            sql_options,
         )?)),
     }
 }
@@ -102,7 +130,38 @@ pub fn create_dynamic_writer<W: Write + 'static>(
         OutputFormat::Csv => Ok(Box::new(csv::CsvRecordWriter::with_headers(
             limited, headers,
         )?)),
+        OutputFormat::Sql => Err(MocksmithError::InvalidArgument(
+            "SQL output format is not supported by anonymize".to_string(),
+        )),
     }
+}
+
+/// Validate that a table/dataset name produces a safe single-segment filename under `--out-dir`
+/// across POSIX and Windows filesystems.
+pub fn validate_safe_output_stem(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err(MocksmithError::InvalidArgument(format!(
+            "unsafe output filename stem '{name}' for --out-dir"
+        )));
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    const WINDOWS_RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if WINDOWS_RESERVED.contains(&stem.as_str()) {
+        return Err(MocksmithError::InvalidArgument(format!(
+            "table name '{name}' conflicts with a reserved OS device filename in --out-dir"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn map_limit_err(err: std::io::Error) -> MocksmithError {

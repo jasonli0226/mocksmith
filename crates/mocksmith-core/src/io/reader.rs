@@ -38,6 +38,9 @@ pub fn create_reader<R: BufRead + 'static>(
         OutputFormat::Csv => Ok(Box::new(CsvRecordReader::new(reader)?)),
         OutputFormat::Jsonl => Ok(Box::new(JsonlRecordReader::new(reader))),
         OutputFormat::Json => Ok(Box::new(JsonArrayRecordReader::new(reader))),
+        OutputFormat::Sql => Err(MocksmithError::InvalidArgument(
+            "SQL format is write-only and cannot be read as a record stream".to_string(),
+        )),
     }
 }
 
