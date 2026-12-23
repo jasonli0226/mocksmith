@@ -36,7 +36,7 @@ pub fn version() -> String {
 
 #[napi(object)]
 pub struct Violation {
-    pub record_index: u32,
+    pub record_index: i64,
     pub pointer: String,
     pub rule: String,
     pub message: String,
@@ -45,7 +45,7 @@ pub struct Violation {
 impl From<&CoreViolation> for Violation {
     fn from(v: &CoreViolation) -> Self {
         Self {
-            record_index: u32::try_from(v.record_index).unwrap_or(u32::MAX),
+            record_index: i64::try_from(v.record_index).unwrap_or(i64::MAX),
             pointer: v.pointer.clone(),
             rule: v.rule.clone(),
             message: v.message.clone(),
@@ -70,8 +70,8 @@ pub struct ColumnStats {
     pub distinct_ratio: f64,
     pub min: Option<f64>,
     pub max: Option<f64>,
-    pub min_len: Option<u32>,
-    pub max_len: Option<u32>,
+    pub min_len: Option<i64>,
+    pub max_len: Option<i64>,
     pub detected_pii: Option<String>,
     pub pii_class: String,
     pub confidence: f64,
@@ -99,8 +99,8 @@ impl From<&CoreColumnStats> for ColumnStats {
             distinct_ratio: c.distinct_ratio,
             min: c.min,
             max: c.max,
-            min_len: c.min_len.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
-            max_len: c.max_len.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            min_len: c.min_len.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            max_len: c.max_len.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             detected_pii: c.detected_pii.map(|s| s.as_str().to_string()),
             pii_class,
             confidence: c.confidence,
@@ -141,8 +141,8 @@ impl From<&DatasetStats> for InspectResult {
 #[napi(object)]
 pub struct ValidationResult {
     pub valid: bool,
-    pub records_checked: u32,
-    pub violation_count: u32,
+    pub records_checked: i64,
+    pub violation_count: i64,
     pub truncated: bool,
     pub violations: Vec<Violation>,
 }
@@ -151,9 +151,9 @@ pub struct ValidationResult {
 pub struct RelationalSummary {
     pub processed_order: Vec<String>,
     pub emitted_order: Vec<String>,
-    pub rows_per_table: HashMap<String, u32>,
-    pub total_rows_emitted: u32,
-    pub violation_count: u32,
+    pub rows_per_table: HashMap<String, i64>,
+    pub total_rows_emitted: i64,
+    pub violation_count: i64,
     pub sample_violations: Vec<Violation>,
 }
 
@@ -161,14 +161,14 @@ impl From<&RelationalRunSummary> for RelationalSummary {
     fn from(s: &RelationalRunSummary) -> Self {
         let mut rows_per_table = HashMap::with_capacity(s.rows_per_table.len());
         for (k, v) in &s.rows_per_table {
-            rows_per_table.insert(k.clone(), u32::try_from(*v).unwrap_or(u32::MAX));
+            rows_per_table.insert(k.clone(), i64::try_from(*v).unwrap_or(i64::MAX));
         }
         Self {
             processed_order: s.processed_order.clone(),
             emitted_order: s.emitted_order.clone(),
             rows_per_table,
-            total_rows_emitted: u32::try_from(s.total_rows_emitted).unwrap_or(u32::MAX),
-            violation_count: u32::try_from(s.violation_count).unwrap_or(u32::MAX),
+            total_rows_emitted: i64::try_from(s.total_rows_emitted).unwrap_or(i64::MAX),
+            violation_count: i64::try_from(s.violation_count).unwrap_or(i64::MAX),
             sample_violations: s.sample_violations.iter().map(Violation::from).collect(),
         }
     }
@@ -532,7 +532,7 @@ pub fn generate(env: Env, schema: String, options: Option<GenerateOptions>) -> R
             }
         }
         if total > 0 {
-            return Err(validation_failed_err(total, &sample));
+            return Err(validation_failed_err(&env, total, &sample));
         }
     }
 
@@ -584,6 +584,7 @@ pub fn generate_relational(
     let dataset = core_generate_relational(&parsed.graph, &rel_opts).map_err(map_core_err)?;
     if do_validate && dataset.summary.violation_count > 0 {
         return Err(validation_failed_err(
+            &env,
             dataset.summary.violation_count,
             &dataset.summary.sample_violations,
         ));
@@ -602,7 +603,11 @@ pub fn generate_relational(
 }
 
 #[napi]
-pub fn generate_sql(ddl: String, options: Option<SqlGenerateOptions>) -> Result<SqlGenerateResult> {
+pub fn generate_sql(
+    env: Env,
+    ddl: String,
+    options: Option<SqlGenerateOptions>,
+) -> Result<SqlGenerateResult> {
     let opts = options.unwrap_or(SqlGenerateOptions {
         dialect: None,
         batch_size: None,
@@ -663,6 +668,7 @@ pub fn generate_sql(ddl: String, options: Option<SqlGenerateOptions>) -> Result<
 
     if do_validate && summary.violation_count > 0 {
         return Err(validation_failed_err(
+            &env,
             summary.violation_count,
             &summary.sample_violations,
         ));
@@ -819,7 +825,7 @@ pub fn validate(
         let dfmt = parse_data_format(opts.data_format.as_deref().unwrap_or("auto"), &text, None)?;
         parse_records_for_validation(&text, dfmt, root).map_err(map_core_err)?
     } else {
-        js_records_to_json(records)?
+        js_records_to_json(records, false)?
     };
 
     let mut violations = Vec::new();
@@ -836,8 +842,8 @@ pub fn validate(
 
     Ok(ValidationResult {
         valid: total == 0,
-        records_checked: u32::try_from(parsed_records.len()).unwrap_or(u32::MAX),
-        violation_count: u32::try_from(total).unwrap_or(u32::MAX),
+        records_checked: i64::try_from(parsed_records.len()).unwrap_or(i64::MAX),
+        violation_count: i64::try_from(total).unwrap_or(i64::MAX),
         truncated: total > violations.len(),
         violations,
     })
@@ -909,7 +915,7 @@ impl Anonymizer {
         #[napi(ts_arg_type = "Array<Record<string, unknown>>")] records: JsUnknown,
     ) -> Result<JsUnknown> {
         validate_alias(&alias).map_err(map_core_err)?;
-        let json_records = js_records_to_json(records)?;
+        let json_records = js_records_to_json(records, true)?;
         let mut guard = self
             .inner
             .lock()
@@ -965,8 +971,17 @@ impl Anonymizer {
 pub fn anonymize_records(
     env: Env,
     #[napi(ts_arg_type = "Array<Record<string, unknown>>")] records: JsUnknown,
-    options: OneShotAnonymizeRecordsOptions,
+    options: Option<OneShotAnonymizeRecordsOptions>,
 ) -> Result<JsUnknown> {
+    let options = options.unwrap_or(OneShotAnonymizeRecordsOptions {
+        alias: None,
+        policy_toml: None,
+        auto: None,
+        salt: None,
+        allow_weak_salt: None,
+        verify_unique: None,
+        jobs: None,
+    });
     let alias = options.alias.unwrap_or_else(|| "dataset".to_string());
     validate_alias(&alias).map_err(map_core_err)?;
     let auto = options.auto.unwrap_or(false);
@@ -977,7 +992,7 @@ pub fn anonymize_records(
     }
     let salt_bytes = extract_salt_bytes(options.salt);
     let jobs = parse_jobs(options.jobs)?;
-    let json_records = js_records_to_json(records)?;
+    let json_records = js_records_to_json(records, true)?;
 
     let mut extra_warnings = Vec::new();
     let policy = if let Some(toml_str) = options.policy_toml {
@@ -1014,8 +1029,19 @@ pub fn anonymize_records(
 #[napi]
 pub fn anonymize_text(
     content: String,
-    options: OneShotAnonymizeTextOptions,
+    options: Option<OneShotAnonymizeTextOptions>,
 ) -> Result<AnonymizeTextResult> {
+    let options = options.unwrap_or(OneShotAnonymizeTextOptions {
+        alias: None,
+        input_format: None,
+        output_format: None,
+        policy_toml: None,
+        auto: None,
+        salt: None,
+        allow_weak_salt: None,
+        verify_unique: None,
+        jobs: None,
+    });
     let alias = options.alias.unwrap_or_else(|| "dataset".to_string());
     validate_alias(&alias).map_err(map_core_err)?;
     let auto = options.auto.unwrap_or(false);

@@ -176,6 +176,7 @@ Both Python (`snake_case`) and Node.js (`camelCase`) expose the same capabilitie
 - **Semantics:**
   - `format` accepts `"auto"`, `"csv"`, `"json"`, `"jsonl"`. Rejects `"json-schema"`, `"openapi"`, `"sql"` with invalid-argument error.
   - Under `format = "auto"`, resolves using `io::sniff_data_format(content, path)` so JSON data objects are always inspected as data, never misclassified as schemas.
+  - Note: `inspect_file` / `inspectFile` and `anonymize_text` / `anonymizeText` load the full file or string into memory before processing; for multi-gigabyte streaming files, use the `mocksmith` CLI.
   - **Explicit Return Shape (constructed in binding without altering `mocksmith_core::DatasetStats` serde format):**
     - Python (`dict[str, Any]`): `{ "path": str, "format": str, "rows_scanned": int, "has_pii": bool, "columns": list[dict[str, Any]] }`
     - Node.js (`InspectResult`): `{ path: string, format: string, rowsScanned: number, hasPii: boolean, columns: ColumnStats[] }`

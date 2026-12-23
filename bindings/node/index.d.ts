@@ -169,8 +169,8 @@ export declare function inspect(content: string, options?: InspectOptions | unde
 export declare function inspectFile(path: string, options?: InspectFileOptions | undefined | null): InspectResult
 export declare function emitPolicy(content: string, options?: EmitPolicyOptions | undefined | null): string
 export declare function validate(schema: string, records: Array<Record<string, unknown>> | string, options?: ValidateOptions | undefined | null): ValidationResult
-export declare function anonymizeRecords(records: Array<Record<string, unknown>>, options: OneShotAnonymizeRecordsOptions): { records: Array<Record<string, unknown>>; stats: AnonymizeStats; warnings: string[] }
-export declare function anonymizeText(content: string, options: OneShotAnonymizeTextOptions): AnonymizeTextResult
+export declare function anonymizeRecords(records: Array<Record<string, unknown>>, options?: OneShotAnonymizeRecordsOptions | undefined | null): { records: Array<Record<string, unknown>>; stats: AnonymizeStats; warnings: string[] }
+export declare function anonymizeText(content: string, options?: OneShotAnonymizeTextOptions | undefined | null): AnonymizeTextResult
 export declare class Anonymizer {
   constructor(policyToml: string, options?: AnonymizerOptions | undefined | null)
   get warnings(): Array<string>

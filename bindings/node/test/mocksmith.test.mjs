@@ -335,6 +335,14 @@ test('one-shot anonymizeRecords and anonymizeText auto mode and guards', () => {
   assert.ok(!textRes.output.includes('real.user@private.internal'))
 
   assert.throws(
+    () => anonymizeRecords(records),
+    /MOCKSMITH_INVALID_ARGUMENT/,
+  )
+  assert.throws(
+    () => anonymizeText('id\n1\n'),
+    /MOCKSMITH_INVALID_ARGUMENT/,
+  )
+  assert.throws(
     () => anonymizeRecords(records, { auto: false }),
     /MOCKSMITH_INVALID_ARGUMENT/,
   )
@@ -342,4 +350,15 @@ test('one-shot anonymizeRecords and anonymizeText auto mode and guards', () => {
     () => anonymizeRecords(records, { policyToml: 'version = 1', auto: true }),
     /MOCKSMITH_INVALID_ARGUMENT/,
   )
+  assert.throws(
+    () => anonymizeRecords([123], { auto: true, salt: STRONG_SALT }),
+    /MOCKSMITH_INVALID_ARGUMENT/,
+  )
+  assert.throws(
+    () => inspect('id,id\n1,2\n', { format: 'csv' }),
+    /MOCKSMITH_DATA_PARSE_ERROR/,
+  )
+  const nullStats = inspect('last_name,note\nNull,\nSmith,ok\n', { format: 'csv' })
+  assert.equal(nullStats.columns.find((c) => c.name === 'last_name').nullCount, 0)
+  assert.equal(nullStats.columns.find((c) => c.name === 'note').nullCount, 1)
 })

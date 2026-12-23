@@ -544,7 +544,7 @@ fn validate(
         let dfmt = parse_data_format_opt(data_format, &text, None)?;
         RecordsInput::Text(text, dfmt)
     } else {
-        RecordsInput::Parsed(py_records_to_json(records)?)
+        RecordsInput::Parsed(py_records_to_json(records, false)?)
     };
 
     let schema_owned = schema.to_string();
@@ -729,7 +729,7 @@ impl Anonymizer {
         records: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
         validate_alias(alias).map_err(map_core_err)?;
-        let json_records = py_records_to_json(records)?;
+        let json_records = py_records_to_json(records, true)?;
         let alias_owned = alias.to_string();
 
         let (out_records, stats) = py
@@ -825,7 +825,7 @@ fn anonymize_records(
         }
         None => None,
     };
-    let json_records = py_records_to_json(records)?;
+    let json_records = py_records_to_json(records, true)?;
     let alias_owned = alias.to_string();
     let policy_owned = policy_toml.map(ToString::to_string);
 

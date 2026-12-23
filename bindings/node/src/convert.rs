@@ -136,7 +136,9 @@ pub fn js_to_json_value(val: JsUnknown) -> Result<Value> {
 }
 
 /// Strictly convert a JS array of record objects into `Vec<serde_json::Value>`.
-pub fn js_records_to_json(val: JsUnknown) -> Result<Vec<Value>> {
+///
+/// When `require_objects` is `true`, non-object elements are rejected upfront with `InvalidArg`.
+pub fn js_records_to_json(val: JsUnknown, require_objects: bool) -> Result<Vec<Value>> {
     if val.get_type()? != ValueType::Object || !val.is_array()? {
         return Err(invalid_arg("records must be an Array of objects"));
     }
@@ -145,7 +147,13 @@ pub fn js_records_to_json(val: JsUnknown) -> Result<Vec<Value>> {
     let mut out = Vec::with_capacity(len as usize);
     for idx in 0..len {
         let elem: JsUnknown = arr.get_element(idx)?;
-        out.push(js_to_json_value(elem)?);
+        let parsed = js_to_json_value(elem)?;
+        if require_objects && !parsed.is_object() {
+            return Err(invalid_arg(format!(
+                "record at index {idx} must be a plain object"
+            )));
+        }
+        out.push(parsed);
     }
     Ok(out)
 }

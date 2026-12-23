@@ -337,3 +337,24 @@ def test_one_shot_anonymize_auto_mode_and_mutual_exclusion() -> None:
 
     with pytest.raises(mocksmith.InvalidArgumentError):
         mocksmith.anonymize_records(records, policy_toml="version = 1", auto=True)
+
+    # Reject non-sequence containers (str/dict) and non-dict elements upfront
+    with pytest.raises(mocksmith.InvalidArgumentError):
+        mocksmith.anonymize_records("not-a-list", auto=True, salt=STRONG_SALT)  # type: ignore[arg-type]
+
+    with pytest.raises(mocksmith.InvalidArgumentError):
+        mocksmith.anonymize_records({"id": 1}, auto=True, salt=STRONG_SALT)  # type: ignore[arg-type]
+
+    with pytest.raises(mocksmith.InvalidArgumentError):
+        mocksmith.anonymize_records([123], auto=True, salt=STRONG_SALT)  # type: ignore[list-item]
+
+    # Duplicate CSV headers fail cleanly instead of silently collapsing
+    with pytest.raises(mocksmith.DataParseError):
+        mocksmith.inspect("id,id\n1,2\n", format="csv")
+
+    # Literal "Null" strings in CSV are preserved (only empty cells are null)
+    null_stats = mocksmith.inspect("last_name,note\nNull,\nSmith,ok\n", format="csv")
+    last_name_col = next(c for c in null_stats["columns"] if c["name"] == "last_name")
+    note_col = next(c for c in null_stats["columns"] if c["name"] == "note")
+    assert last_name_col["null_count"] == 0
+    assert note_col["null_count"] == 1

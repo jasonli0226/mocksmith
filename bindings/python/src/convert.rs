@@ -120,14 +120,35 @@ pub fn py_to_json_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 }
 
 /// Convert a Python sequence of record dicts into `Vec<serde_json::Value>`.
-pub fn py_records_to_json(records: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
+///
+/// Explicitly rejects `str`, `bytes`, and `dict` containers so iterating characters or keys
+/// never produces confusing downstream errors. When `require_objects` is `true`, non-object
+/// elements are rejected upfront with `InvalidArgumentError`.
+pub fn py_records_to_json(
+    records: &Bound<'_, PyAny>,
+    require_objects: bool,
+) -> PyResult<Vec<Value>> {
+    if records.is_instance_of::<PyString>()
+        || records.is_instance_of::<PyBytes>()
+        || records.is_instance_of::<PyDict>()
+    {
+        return Err(InvalidArgumentError::new_err(
+            "records must be a sequence of dicts, not str, bytes, or dict",
+        ));
+    }
     let iter = records.try_iter().map_err(|_| {
-        InvalidArgumentError::new_err("records must be a list or iterable of dicts")
+        InvalidArgumentError::new_err("records must be a list or sequence of dicts")
     })?;
     let mut out = Vec::new();
-    for item in iter {
+    for (idx, item) in iter.enumerate() {
         let bound = item?;
-        out.push(py_to_json_value(&bound)?);
+        let val = py_to_json_value(&bound)?;
+        if require_objects && !val.is_object() {
+            return Err(InvalidArgumentError::new_err(format!(
+                "record at index {idx} must be a dict"
+            )));
+        }
+        out.push(val);
     }
     Ok(out)
 }

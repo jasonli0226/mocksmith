@@ -27,7 +27,7 @@ class ValueCount(TypedDict):
     value: str
     count: int
 
-class ColumnStats(TypedDict, total=False):
+class _ColumnStatsRequired(TypedDict):
     name: str
     inferred_type: str
     nullable: bool
@@ -35,14 +35,16 @@ class ColumnStats(TypedDict, total=False):
     null_ratio: float
     distinct_count: int
     distinct_ratio: float
-    min: float
-    max: float
-    min_len: int
-    max_len: int
     detected_pii: str | None
     pii_class: str
     confidence: float
     recommended_action: str
+
+class ColumnStats(_ColumnStatsRequired, total=False):
+    min: float
+    max: float
+    min_len: int
+    max_len: int
     top_values: list[ValueCount]
 
 class InspectResult(TypedDict):
@@ -83,12 +85,14 @@ class AnonymizeStats(TypedDict):
     bytes_written: int
     collisions_repaired: int
 
-class ColumnPlan(TypedDict, total=False):
+class _ColumnPlanRequired(TypedDict):
     column: str
     strategy: str
+    unique: bool
+
+class ColumnPlan(_ColumnPlanRequired, total=False):
     namespace: str
     semantic: str
-    unique: bool
 
 class AnonymizerRecordsResult(TypedDict):
     records: list[dict[str, Any]]

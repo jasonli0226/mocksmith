@@ -567,16 +567,18 @@ pub fn parse_records_for_validation(
         }
         OutputFormat::Jsonl => {
             let mut out = Vec::new();
-            for (idx, line) in content.lines().enumerate() {
+            let mut record_index = 0usize;
+            for line in content.lines() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
                 let val: Value =
                     serde_json::from_str(trimmed).map_err(|_| MocksmithError::DataParse {
-                        record_index: idx,
+                        record_index,
                         message: "invalid JSONL record syntax".to_string(),
                     })?;
+                record_index += 1;
                 out.push(val);
             }
             Ok(out)
@@ -601,6 +603,7 @@ fn parse_csv_typed(content: &str, model: &ModelSchema) -> Result<Vec<Value>> {
         .iter()
         .map(ToString::to_string)
         .collect();
+    crate::io::reader::ensure_unique_csv_headers(&headers)?;
     let mut out = Vec::new();
 
     for (row_idx, rec) in rdr.records().enumerate() {
