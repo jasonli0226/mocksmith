@@ -75,6 +75,7 @@ pub enum Strategy {
     Generalize,
     ScrubText,
     Pseudonymize,
+    Fpe,
 }
 
 impl Strategy {
@@ -87,6 +88,7 @@ impl Strategy {
             Self::Generalize => "generalize",
             Self::ScrubText => "scrub_text",
             Self::Pseudonymize => "pseudonymize",
+            Self::Fpe => "fpe",
         }
     }
 }
@@ -150,7 +152,7 @@ impl ScrubDetector {
     }
 }
 
-/// Cross-file pseudonymization namespace rule (`[namespaces.<name>]`).
+/// Cross-file pseudonymization or FPE namespace rule (`[namespaces.<name>]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamespaceRule {
@@ -165,6 +167,10 @@ pub struct NamespaceRule {
     pub semantic: Option<SemanticKind>,
     #[serde(default)]
     pub unique: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_format: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_parse_error: Option<OnParseError>,
 }
@@ -188,6 +194,8 @@ pub struct ColumnRule {
     pub case_fold: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unique: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +225,7 @@ impl ColumnRule {
             canonical_type: None,
             case_fold: None,
             unique: None,
+            width: None,
             replacement: None,
             keep_first: None,
             keep_last: None,
@@ -261,6 +270,13 @@ pub enum ResolvedRule {
         unique: bool,
         on_parse_error: OnParseError,
     },
+    Fpe {
+        namespace: String,
+        canonical_type: CanonicalType,
+        width: Option<usize>,
+        preserve_format: bool,
+        on_parse_error: OnParseError,
+    },
 }
 
 impl ResolvedRule {
@@ -273,6 +289,7 @@ impl ResolvedRule {
             Self::Generalize { .. } => Strategy::Generalize,
             Self::ScrubText { .. } => Strategy::ScrubText,
             Self::Pseudonymize { .. } => Strategy::Pseudonymize,
+            Self::Fpe { .. } => Strategy::Fpe,
         }
     }
 
@@ -282,7 +299,9 @@ impl ResolvedRule {
 
     pub fn namespace(&self) -> Option<&str> {
         match self {
-            Self::Pseudonymize { namespace, .. } => Some(namespace.as_str()),
+            Self::Pseudonymize { namespace, .. } | Self::Fpe { namespace, .. } => {
+                Some(namespace.as_str())
+            }
             _ => None,
         }
     }
@@ -295,7 +314,7 @@ impl ResolvedRule {
     }
 
     pub fn is_unique(&self) -> bool {
-        matches!(self, Self::Pseudonymize { unique: true, .. })
+        matches!(self, Self::Pseudonymize { unique: true, .. } | Self::Fpe { .. })
     }
 }
 
@@ -384,8 +403,8 @@ impl Policy {
 
         // Map canonical selector -> source description to reject duplicates.
         let mut ns_selectors: HashMap<String, String> = HashMap::new();
-        // Map namespace name -> (canonical_type, case_fold) to enforce normalization agreement.
-        let mut ns_norm: HashMap<String, (CanonicalType, bool)> = HashMap::new();
+        // Map namespace name -> consistency signature to enforce matching parameters.
+        let mut ns_consistency: HashMap<String, NamespaceConsistency> = HashMap::new();
 
         for (ns_name, ns) in &self.namespaces {
             if ns_name.is_empty() {
@@ -398,14 +417,50 @@ impl Policy {
                     "namespace '{ns_name}' must declare at least one column"
                 )));
             }
-            if ns.strategy != Strategy::Pseudonymize {
-                return Err(MocksmithError::Policy(format!(
-                    "namespace '{ns_name}' only supports strategy = \"pseudonymize\""
-                )));
+            match ns.strategy {
+                Strategy::Pseudonymize => {
+                    if ns.width.is_some() || ns.preserve_format.is_some() {
+                        return Err(MocksmithError::Policy(format!(
+                            "namespace '{ns_name}' with strategy 'pseudonymize' does not accept 'width' or 'preserve_format'"
+                        )));
+                    }
+                    let ctype = effective_canonical_type(ns.canonical_type, ns.semantic);
+                    let cfold = effective_case_fold(ns.case_fold, ctype, ns.semantic);
+                    ns_consistency.insert(
+                        ns_name.clone(),
+                        NamespaceConsistency::Pseudonymize {
+                            canonical_type: ctype,
+                            case_fold: cfold,
+                        },
+                    );
+                }
+                Strategy::Fpe => {
+                    if ns.semantic.is_some() || ns.case_fold.is_some() || ns.unique {
+                        return Err(MocksmithError::Policy(format!(
+                            "namespace '{ns_name}' with strategy 'fpe' does not accept 'semantic', 'case_fold', or 'unique' (FF1 is inherently bijective)"
+                        )));
+                    }
+                    let ctype = ns.canonical_type.unwrap_or(CanonicalType::String);
+                    validate_fpe_params(
+                        &format!("namespace '{ns_name}'"),
+                        ctype,
+                        ns.width,
+                        ns.preserve_format.unwrap_or(false),
+                    )?;
+                    ns_consistency.insert(
+                        ns_name.clone(),
+                        NamespaceConsistency::Fpe {
+                            canonical_type: ctype,
+                            width: ns.width,
+                        },
+                    );
+                }
+                _ => {
+                    return Err(MocksmithError::Policy(format!(
+                        "namespace '{ns_name}' only supports strategy = \"pseudonymize\" or \"fpe\""
+                    )));
+                }
             }
-            let ctype = effective_canonical_type(ns.canonical_type, ns.semantic);
-            let cfold = effective_case_fold(ns.case_fold, ctype, ns.semantic);
-            ns_norm.insert(ns_name.clone(), (ctype, cfold));
 
             for col in &ns.columns {
                 let key = canonical_selector_key(col)?;
@@ -430,32 +485,53 @@ impl Policy {
                     "column '{selector}' cannot appear in both [namespaces.{ns_name}] and [columns]"
                 )));
             }
-            validate_column_rule(selector, rule)?;
+            let base_ns = rule.namespace.as_deref().and_then(|n| self.namespaces.get(n));
+            validate_column_rule(selector, rule, base_ns)?;
 
-            if rule.strategy == Strategy::Pseudonymize {
+            if matches!(rule.strategy, Strategy::Pseudonymize | Strategy::Fpe) {
                 if let Some(ns_name) = &rule.namespace {
                     if ns_name.is_empty() {
                         return Err(MocksmithError::Policy(format!(
                             "column '{selector}' has an empty namespace name"
                         )));
                     }
-                    let base_ns = self.namespaces.get(ns_name);
-                    let sem = rule.semantic.or_else(|| base_ns.and_then(|n| n.semantic));
-                    let ctype = rule
-                        .canonical_type
-                        .or_else(|| base_ns.and_then(|n| n.canonical_type));
-                    let cfold = rule.case_fold.or_else(|| base_ns.and_then(|n| n.case_fold));
-                    let eff_ctype = effective_canonical_type(ctype, sem);
-                    let eff_cfold = effective_case_fold(cfold, eff_ctype, sem);
+                    let sig = match rule.strategy {
+                        Strategy::Pseudonymize => {
+                            let sem = rule.semantic.or_else(|| base_ns.and_then(|n| n.semantic));
+                            let ctype = rule
+                                .canonical_type
+                                .or_else(|| base_ns.and_then(|n| n.canonical_type));
+                            let cfold =
+                                rule.case_fold.or_else(|| base_ns.and_then(|n| n.case_fold));
+                            let eff_ctype = effective_canonical_type(ctype, sem);
+                            let eff_cfold = effective_case_fold(cfold, eff_ctype, sem);
+                            NamespaceConsistency::Pseudonymize {
+                                canonical_type: eff_ctype,
+                                case_fold: eff_cfold,
+                            }
+                        }
+                        Strategy::Fpe => {
+                            let eff_ctype = rule
+                                .canonical_type
+                                .or_else(|| base_ns.and_then(|n| n.canonical_type))
+                                .unwrap_or(CanonicalType::String);
+                            let eff_width = rule.width.or_else(|| base_ns.and_then(|n| n.width));
+                            NamespaceConsistency::Fpe {
+                                canonical_type: eff_ctype,
+                                width: eff_width,
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
 
-                    if let Some(&(prev_ctype, prev_cfold)) = ns_norm.get(ns_name) {
-                        if prev_ctype != eff_ctype || prev_cfold != eff_cfold {
+                    if let Some(prev_sig) = ns_consistency.get(ns_name) {
+                        if prev_sig != &sig {
                             return Err(MocksmithError::Policy(format!(
-                                "column '{selector}' in namespace '{ns_name}' has conflicting normalization (canonical_type/case_fold must match all columns in the same namespace)"
+                                "column '{selector}' in namespace '{ns_name}' has conflicting strategy or normalization parameters (all columns in the same namespace must agree)"
                             )));
                         }
                     } else {
-                        ns_norm.insert(ns_name.clone(), (eff_ctype, eff_cfold));
+                        ns_consistency.insert(ns_name.clone(), sig);
                     }
                 }
             }
@@ -466,11 +542,24 @@ impl Policy {
 
     /// Returns true if any rule in this policy uses `pseudonymize`.
     pub fn uses_pseudonymize(&self) -> bool {
-        !self.namespaces.is_empty()
+        self.namespaces
+            .values()
+            .any(|n| n.strategy == Strategy::Pseudonymize)
             || self
                 .columns
                 .values()
                 .any(|c| c.strategy == Strategy::Pseudonymize)
+    }
+
+    /// Returns true if any rule in this policy uses `fpe`.
+    pub fn uses_fpe(&self) -> bool {
+        self.namespaces.values().any(|n| n.strategy == Strategy::Fpe)
+            || self.columns.values().any(|c| c.strategy == Strategy::Fpe)
+    }
+
+    /// Returns true if any rule in this policy requires a secret salt (`pseudonymize` or `fpe`).
+    pub fn requires_salt(&self) -> bool {
+        self.uses_pseudonymize() || self.uses_fpe()
     }
 
     /// Returns true if an explicit rule exists for `(alias, field_path)` (qualified or wildcard).
@@ -535,15 +624,30 @@ impl Policy {
         for (ns_name, ns) in &self.namespaces {
             for col in &ns.columns {
                 if canonical_selector_key(col).ok().as_deref() == Some(target_key) {
-                    let ctype = effective_canonical_type(ns.canonical_type, ns.semantic);
-                    let cfold = effective_case_fold(ns.case_fold, ctype, ns.semantic);
-                    return Some(ResolvedRule::Pseudonymize {
-                        namespace: ns_name.clone(),
-                        canonical_type: ctype,
-                        case_fold: cfold,
-                        semantic: ns.semantic,
-                        unique: ns.unique,
-                        on_parse_error: ns.on_parse_error.unwrap_or(self.defaults.on_parse_error),
+                    return Some(match ns.strategy {
+                        Strategy::Fpe => ResolvedRule::Fpe {
+                            namespace: ns_name.clone(),
+                            canonical_type: ns.canonical_type.unwrap_or(CanonicalType::String),
+                            width: ns.width,
+                            preserve_format: ns.preserve_format.unwrap_or(false),
+                            on_parse_error: ns
+                                .on_parse_error
+                                .unwrap_or(self.defaults.on_parse_error),
+                        },
+                        _ => {
+                            let ctype = effective_canonical_type(ns.canonical_type, ns.semantic);
+                            let cfold = effective_case_fold(ns.case_fold, ctype, ns.semantic);
+                            ResolvedRule::Pseudonymize {
+                                namespace: ns_name.clone(),
+                                canonical_type: ctype,
+                                case_fold: cfold,
+                                semantic: ns.semantic,
+                                unique: ns.unique,
+                                on_parse_error: ns
+                                    .on_parse_error
+                                    .unwrap_or(self.defaults.on_parse_error),
+                            }
+                        }
                     });
                 }
             }
@@ -608,6 +712,32 @@ impl Policy {
                     case_fold,
                     semantic,
                     unique,
+                    on_parse_error: rule
+                        .on_parse_error
+                        .or_else(|| base_ns.and_then(|n| n.on_parse_error))
+                        .unwrap_or(self.defaults.on_parse_error),
+                }
+            }
+            Strategy::Fpe => {
+                let ns_name = rule
+                    .namespace
+                    .clone()
+                    .unwrap_or_else(|| default_ns.to_string());
+                let base_ns = self.namespaces.get(&ns_name);
+                let canonical_type = rule
+                    .canonical_type
+                    .or_else(|| base_ns.and_then(|n| n.canonical_type))
+                    .unwrap_or(CanonicalType::String);
+                let width = rule.width.or_else(|| base_ns.and_then(|n| n.width));
+                let preserve_format = rule
+                    .preserve_format
+                    .or_else(|| base_ns.and_then(|n| n.preserve_format))
+                    .unwrap_or(false);
+                ResolvedRule::Fpe {
+                    namespace: ns_name,
+                    canonical_type,
+                    width,
+                    preserve_format,
                     on_parse_error: rule
                         .on_parse_error
                         .or_else(|| base_ns.and_then(|n| n.on_parse_error))
@@ -690,7 +820,66 @@ fn recommend_column_rule(col: &crate::stats::ColumnStats) -> ColumnRule {
     }
 }
 
-fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamespaceConsistency {
+    Pseudonymize {
+        canonical_type: CanonicalType,
+        case_fold: bool,
+    },
+    Fpe {
+        canonical_type: CanonicalType,
+        width: Option<usize>,
+    },
+}
+
+fn validate_fpe_params(
+    owner: &str,
+    canonical_type: CanonicalType,
+    width: Option<usize>,
+    preserve_format: bool,
+) -> Result<()> {
+    use crate::anonymize::ff1::{FF1_MAX_INT_DIGITS, FF1_MAX_STRING_DIGITS, FF1_MIN_DIGITS};
+
+    match canonical_type {
+        CanonicalType::Uuid => Err(MocksmithError::Policy(format!(
+            "{owner} with strategy 'fpe' does not support canonical_type = \"uuid\""
+        ))),
+        CanonicalType::Integer => {
+            if preserve_format {
+                return Err(MocksmithError::Policy(format!(
+                    "{owner} with strategy 'fpe' and canonical_type = \"integer\" does not support preserve_format = true"
+                )));
+            }
+            let Some(w) = width else {
+                return Err(MocksmithError::Policy(format!(
+                    "{owner} with strategy 'fpe' and canonical_type = \"integer\" requires explicit 'width' ({FF1_MIN_DIGITS}..={FF1_MAX_INT_DIGITS})"
+                )));
+            };
+            if !(FF1_MIN_DIGITS..=FF1_MAX_INT_DIGITS).contains(&w) {
+                return Err(MocksmithError::Policy(format!(
+                    "{owner}: integer FPE 'width' must be between {FF1_MIN_DIGITS} and {FF1_MAX_INT_DIGITS} (got {w})"
+                )));
+            }
+            Ok(())
+        }
+        CanonicalType::String => {
+            if let Some(w) = width {
+                if !(FF1_MIN_DIGITS..=FF1_MAX_STRING_DIGITS).contains(&w) {
+                    return Err(MocksmithError::Policy(format!(
+                        "{owner}: string FPE 'width' must be between {FF1_MIN_DIGITS} and {FF1_MAX_STRING_DIGITS} (got {w})"
+                    )));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_column_rule(
+    selector: &str,
+    r: &ColumnRule,
+    base_ns: Option<&NamespaceRule>,
+) -> Result<()> {
     let has_pseudo = r.semantic.is_some()
         || r.namespace.is_some()
         || r.canonical_type.is_some()
@@ -702,6 +891,7 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
         || r.preserve_format.is_some();
     let has_gen = r.precision.is_some() || r.bucket_size.is_some();
     let has_scrub = r.detectors.is_some();
+    let has_fpe = r.width.is_some();
 
     match r.strategy {
         Strategy::Keep | Strategy::Drop => {
@@ -709,6 +899,7 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
                 || has_mask
                 || has_gen
                 || has_scrub
+                || has_fpe
                 || r.replacement.is_some()
                 || r.on_parse_error.is_some()
             {
@@ -719,7 +910,13 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
             }
         }
         Strategy::Redact => {
-            if has_pseudo || has_mask || has_gen || has_scrub || r.on_parse_error.is_some() {
+            if has_pseudo
+                || has_mask
+                || has_gen
+                || has_scrub
+                || has_fpe
+                || r.on_parse_error.is_some()
+            {
                 return Err(MocksmithError::Policy(format!(
                     "column '{selector}' with strategy 'redact' only accepts optional 'replacement'"
                 )));
@@ -729,6 +926,7 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
             if has_pseudo
                 || has_gen
                 || has_scrub
+                || has_fpe
                 || r.replacement.is_some()
                 || r.on_parse_error.is_some()
             {
@@ -745,7 +943,7 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
             }
         }
         Strategy::Generalize => {
-            if has_pseudo || has_mask || has_scrub || r.replacement.is_some() {
+            if has_pseudo || has_mask || has_scrub || has_fpe || r.replacement.is_some() {
                 return Err(MocksmithError::Policy(format!(
                     "column '{selector}' with strategy 'generalize' only accepts precision or bucket_size (plus optional on_parse_error)"
                 )));
@@ -766,7 +964,7 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
             }
         }
         Strategy::ScrubText => {
-            if has_pseudo || has_mask || has_gen || r.on_parse_error.is_some() {
+            if has_pseudo || has_mask || has_gen || has_fpe || r.on_parse_error.is_some() {
                 return Err(MocksmithError::Policy(format!(
                     "column '{selector}' with strategy 'scrub_text' only accepts optional 'detectors' and 'replacement'"
                 )));
@@ -780,11 +978,42 @@ fn validate_column_rule(selector: &str, r: &ColumnRule) -> Result<()> {
             }
         }
         Strategy::Pseudonymize => {
-            if has_mask || has_gen || has_scrub || r.replacement.is_some() {
+            if has_mask || has_gen || has_scrub || has_fpe || r.replacement.is_some() {
                 return Err(MocksmithError::Policy(format!(
                     "column '{selector}' with strategy 'pseudonymize' only accepts namespace, canonical_type, case_fold, semantic, unique, on_parse_error"
                 )));
             }
+        }
+        Strategy::Fpe => {
+            if r.semantic.is_some()
+                || r.case_fold.is_some()
+                || r.unique.is_some()
+                || r.keep_first.is_some()
+                || r.keep_last.is_some()
+                || r.mask_char.is_some()
+                || has_gen
+                || has_scrub
+                || r.replacement.is_some()
+            {
+                return Err(MocksmithError::Policy(format!(
+                    "column '{selector}' with strategy 'fpe' only accepts namespace, canonical_type, width, preserve_format, on_parse_error (FF1 is inherently bijective; omit 'unique')"
+                )));
+            }
+            let ctype = r
+                .canonical_type
+                .or_else(|| base_ns.and_then(|n| n.canonical_type))
+                .unwrap_or(CanonicalType::String);
+            let width = r.width.or_else(|| base_ns.and_then(|n| n.width));
+            let preserve_format = r
+                .preserve_format
+                .or_else(|| base_ns.and_then(|n| n.preserve_format))
+                .unwrap_or(false);
+            validate_fpe_params(
+                &format!("column '{selector}'"),
+                ctype,
+                width,
+                preserve_format,
+            )?;
         }
     }
 
@@ -1014,5 +1243,126 @@ strategy = "generalize"
             policy.resolve_field("users", "tier").unwrap().strategy(),
             Strategy::Keep
         );
+    }
+
+    #[test]
+    fn fpe_policy_validates_bounds_and_rejects_invalid_combinations() {
+        let valid = r#"
+version = 1
+
+[namespaces.account_ids]
+columns = ["users.account_no", "orders.account_no"]
+strategy = "fpe"
+canonical_type = "string"
+width = 9
+preserve_format = true
+
+[columns."invoices.seq_id"]
+strategy = "fpe"
+canonical_type = "integer"
+width = 9
+
+[columns."legacy.account_no"]
+strategy = "fpe"
+namespace = "account_ids"
+preserve_format = false
+"#;
+        let policy = Policy::from_toml_str(valid).unwrap();
+        assert!(policy.uses_fpe());
+        assert!(policy.requires_salt());
+        assert!(!policy.uses_pseudonymize());
+        assert!(policy.resolve_field("users", "account_no").unwrap().is_unique());
+
+        let invalid_cases = [
+            // width < 6 (violates NIST SP 800-38G Rev 1)
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+width = 5
+"#,
+            // string width > 36
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+width = 37
+"#,
+            // integer missing width
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+canonical_type = "integer"
+"#,
+            // integer width > 18
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+canonical_type = "integer"
+width = 19
+"#,
+            // integer with preserve_format = true
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+canonical_type = "integer"
+width = 9
+preserve_format = true
+"#,
+            // uuid rejected for fpe
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+canonical_type = "uuid"
+"#,
+            // unique rejected for fpe (inherently bijective)
+            r#"
+version = 1
+[columns."u.id"]
+strategy = "fpe"
+unique = true
+"#,
+            // unique rejected on fpe namespace
+            r#"
+version = 1
+[namespaces.ids]
+columns = ["u.id"]
+strategy = "fpe"
+unique = true
+"#,
+            // mixed pseudonymize + fpe in same namespace
+            r#"
+version = 1
+[namespaces.ids]
+columns = ["u.id"]
+strategy = "pseudonymize"
+[columns."o.user_id"]
+strategy = "fpe"
+namespace = "ids"
+"#,
+            // conflicting width in same fpe namespace
+            r#"
+version = 1
+[namespaces.ids]
+columns = ["u.id"]
+strategy = "fpe"
+width = 9
+[columns."o.user_id"]
+strategy = "fpe"
+namespace = "ids"
+width = 10
+"#,
+        ];
+
+        for (idx, bad) in invalid_cases.iter().enumerate() {
+            assert!(
+                matches!(Policy::from_toml_str(bad), Err(MocksmithError::Policy(_))),
+                "expected Policy error for invalid FPE case #{idx}"
+            );
+        }
     }
 }

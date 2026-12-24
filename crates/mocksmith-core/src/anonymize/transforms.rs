@@ -5,6 +5,10 @@ use regex::Regex;
 use serde_json::{Number, Value};
 
 use crate::anonymize::crypto::{Salt, derive_keyed_seed};
+use crate::anonymize::ff1::{
+    FF1_MAX_INT_DIGITS, FF1_MAX_STRING_DIGITS, FF1_MIN_DIGITS, encrypt_decimal_with_salt,
+    is_allowed_fpe_separator,
+};
 use crate::anonymize::policy::{CanonicalType, GeneralizePrecision, ScrubDetector};
 use crate::generator::data::{FIRST_NAMES, LAST_NAMES, SAFE_DOMAINS};
 use crate::generator::realistic::{generate_semantic_string, generate_uuid};
@@ -92,6 +96,138 @@ pub fn synthesize_pseudonym(
             Value::String(out)
         }
     }
+}
+
+/// Apply bijective NIST SP 800-38G FF1 format-preserving encryption to a fixed-width numeric ID.
+pub fn apply_fpe(
+    salt: &Salt,
+    namespace: &str,
+    canonical_type: CanonicalType,
+    width: Option<usize>,
+    preserve_format: bool,
+    val: &Value,
+) -> std::result::Result<Value, &'static str> {
+    match canonical_type {
+        CanonicalType::Uuid => Err("FPE does not support uuid canonical_type"),
+        CanonicalType::Integer => {
+            let w = width.ok_or("integer FPE requires explicit width (6..=18)")?;
+            if !(FF1_MIN_DIGITS..=FF1_MAX_INT_DIGITS).contains(&w) {
+                return Err("integer FPE width must be between 6 and 18 digits");
+            }
+            let n: u64 = match val {
+                Value::Number(num) => {
+                    if let Some(u) = num.as_u64() {
+                        u
+                    } else if let Some(i) = num.as_i64() {
+                        if i < 0 {
+                            return Err("integer FPE rejects negative integers");
+                        }
+                        i as u64
+                    } else {
+                        return Err(
+                            "expected exact non-negative integer for integer FPE (floats rejected)",
+                        );
+                    }
+                }
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("expected non-negative base-10 integer string for integer FPE");
+                    }
+                    trimmed
+                        .parse::<u64>()
+                        .map_err(|_| "integer value out of u64 range for integer FPE")?
+                }
+                _ => return Err("expected non-negative integer for integer FPE"),
+            };
+
+            let limit = 10u64.pow(w as u32);
+            if n >= limit {
+                return Err("integer value exceeds 10^width domain bound for FPE");
+            }
+
+            let padded = format!("{n:0w$}");
+            let ct = encrypt_decimal_with_salt(salt, namespace, CanonicalType::Integer, &padded)?;
+            let parsed = ct
+                .parse::<i64>()
+                .map_err(|_| "failed to parse FF1 encrypted integer")?;
+            Ok(Value::Number(Number::from(parsed)))
+        }
+        CanonicalType::String => {
+            if preserve_format {
+                let raw = match val {
+                    Value::String(s) => s.as_str(),
+                    _ => return Err("expected string value when FPE preserve_format = true"),
+                };
+                let mut digits = String::new();
+                for ch in raw.chars() {
+                    if ch.is_ascii_digit() {
+                        digits.push(ch);
+                    } else if !is_allowed_fpe_separator(ch) {
+                        return Err(
+                            "FPE preserve_format rejects non-separator characters (only digits and '-', ' ', '.', '/', '(', ')' are allowed)",
+                        );
+                    }
+                }
+                validate_fpe_string_digit_count(digits.len(), width)?;
+                let ct =
+                    encrypt_decimal_with_salt(salt, namespace, CanonicalType::String, &digits)?;
+                let mut ct_chars = ct.chars();
+                let rebuilt: String = raw
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii_digit() {
+                            ct_chars.next().unwrap_or(ch)
+                        } else {
+                            ch
+                        }
+                    })
+                    .collect();
+                Ok(Value::String(rebuilt))
+            } else {
+                let digits_owned: String;
+                let digits = match val {
+                    Value::String(s) => s.trim(),
+                    Value::Number(num) => {
+                        if let Some(u) = num.as_u64() {
+                            digits_owned = u.to_string();
+                            digits_owned.as_str()
+                        } else if let Some(i) = num.as_i64() {
+                            if i < 0 {
+                                return Err("string FPE rejects negative numbers");
+                            }
+                            digits_owned = i.to_string();
+                            digits_owned.as_str()
+                        } else {
+                            return Err("string FPE rejects floating-point numbers");
+                        }
+                    }
+                    _ => return Err("expected digit string or non-negative integer for FPE"),
+                };
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("FPE input must contain only ASCII decimal digits");
+                }
+                validate_fpe_string_digit_count(digits.len(), width)?;
+                let ct = encrypt_decimal_with_salt(salt, namespace, CanonicalType::String, digits)?;
+                Ok(Value::String(ct))
+            }
+        }
+    }
+}
+
+fn validate_fpe_string_digit_count(
+    len: usize,
+    width: Option<usize>,
+) -> std::result::Result<(), &'static str> {
+    if let Some(w) = width {
+        if len != w {
+            return Err("FPE input digit count does not match configured width");
+        }
+    }
+    if !(FF1_MIN_DIGITS..=FF1_MAX_STRING_DIGITS).contains(&len) {
+        return Err("FPE input must contain between 6 and 36 decimal digits");
+    }
+    Ok(())
 }
 
 /// Mask a string representation, enforcing the short-value full-mask safety rule.

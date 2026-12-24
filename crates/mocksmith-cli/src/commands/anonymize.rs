@@ -175,20 +175,26 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
         infer_auto_policy(&targets, args.sample_rows, stdin_buf.as_deref())?
     };
 
-    // Enforce salt presence whenever pseudonymize is used (warn in dry-run, fail in execute).
-    let needs_salt = policy.uses_pseudonymize();
+    // Enforce salt presence whenever pseudonymize or fpe is used (warn in dry-run, fail in execute).
+    let needs_salt = policy.requires_salt();
     if needs_salt && salt.is_none() {
         if args.dry_run {
             warnings.push(
-                "policy uses pseudonymize; provide --salt-env or --salt-file when executing without --dry-run"
+                "policy uses pseudonymize/fpe; provide --salt-env or --salt-file when executing without --dry-run"
                     .to_string(),
             );
         } else {
             return Err(MocksmithError::Policy(
-                "policy uses pseudonymize, which requires a secret salt via --salt-env or --salt-file"
+                "policy uses pseudonymize/fpe, which requires a secret salt via --salt-env or --salt-file"
                     .to_string(),
             ));
         }
+    }
+    if args.verify_unique && policy.uses_fpe() && !policy.uses_pseudonymize() {
+        warnings.push(
+            "--verify-unique has no effect on strategy = \"fpe\" columns because FF1 is already strictly bijective"
+                .to_string(),
+        );
     }
 
     let mut anonymizer = Anonymizer::new(

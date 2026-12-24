@@ -655,6 +655,38 @@ fn apply_rule(
                 ))
             }
         }
+        ResolvedRule::Fpe {
+            namespace,
+            canonical_type,
+            width,
+            preserve_format,
+            on_parse_error,
+        } => {
+            let salt_ref = salt.ok_or_else(|| {
+                MocksmithError::Policy(
+                    "strategy 'fpe' requires a secret salt via --salt-env or --salt-file"
+                        .to_string(),
+                )
+            })?;
+            match transforms::apply_fpe(
+                salt_ref,
+                namespace,
+                *canonical_type,
+                *width,
+                *preserve_format,
+                &val,
+            ) {
+                Ok(v) => Ok(v),
+                Err(msg) => match on_parse_error {
+                    OnParseError::Redact => Ok(Value::String("[REDACTED]".to_string())),
+                    OnParseError::Error => Err(MocksmithError::Anonymize {
+                        record_index,
+                        column: full_col,
+                        message: msg.to_string(),
+                    }),
+                },
+            }
+        }
     }
 }
 
@@ -854,6 +886,140 @@ strategy = "keep"
             .anonymize_stream("users", bad_reader.as_mut(), bad_writer)
             .unwrap_err();
         assert!(matches!(err, MocksmithError::Anonymize { .. }));
+    }
+
+    #[test]
+    fn fpe_cross_file_join_parity_integer_nulls_and_order_independence() {
+        let policy_toml = r#"
+version = 1
+
+[defaults]
+on_unmatched_column = "error"
+preserve_nulls = true
+
+[namespaces.account_ids]
+columns = ["users.account_no"]
+strategy = "fpe"
+canonical_type = "string"
+width = 9
+preserve_format = true
+
+[columns."orders.account_no"]
+strategy = "fpe"
+namespace = "account_ids"
+preserve_format = false
+
+[columns."users.seq_id"]
+strategy = "fpe"
+canonical_type = "integer"
+width = 8
+
+[columns."orders.seq_id"]
+strategy = "fpe"
+namespace = "users.seq_id"
+canonical_type = "integer"
+width = 8
+"#;
+        let policy = Policy::from_toml_str(policy_toml).unwrap();
+
+        let users_records = vec![
+            serde_json::json!({"account_no": "123-456-789", "seq_id": 42}),
+            serde_json::json!({"account_no": "000-000-001", "seq_id": 99999999}),
+            serde_json::json!({"account_no": null, "seq_id": null}),
+        ];
+        let orders_records = vec![
+            serde_json::json!({"account_no": "000000001", "seq_id": 99999999}),
+            serde_json::json!({"account_no": "123456789", "seq_id": 42}),
+        ];
+
+        let run = |jobs: usize| {
+            let mut anon = Anonymizer::new(
+                policy.clone(),
+                Some(test_salt()),
+                AnonymizeOptions {
+                    verify_unique: true,
+                    jobs: Some(jobs),
+                    batch_size: 2,
+                },
+            )
+            .unwrap();
+            let (u_out, u_stats) = anon
+                .anonymize_records("users", users_records.clone())
+                .unwrap();
+            let (o_out, o_stats) = anon
+                .anonymize_records("orders", orders_records.clone())
+                .unwrap();
+            assert_eq!(u_stats.collisions_repaired, 0);
+            assert_eq!(o_stats.collisions_repaired, 0);
+            (u_out, o_out)
+        };
+
+        let (u1, o1) = run(1);
+        let (u4, o4) = run(4);
+        assert_eq!(u1, u4);
+        assert_eq!(o1, o4);
+
+        // Preserve nulls
+        assert!(u1[2]["account_no"].is_null());
+        assert!(u1[2]["seq_id"].is_null());
+
+        // Cross-file join parity: formatted dashes vs raw 9 digits encrypt to identical digits
+        let u_acct0 = u1[0]["account_no"].as_str().unwrap();
+        let o_acct1 = o1[1]["account_no"].as_str().unwrap();
+        assert_eq!(u_acct0.len(), 11);
+        assert_eq!(&u_acct0[3..4], "-");
+        assert_eq!(&u_acct0[7..8], "-");
+        let u_digits: String = u_acct0.chars().filter(|c| c.is_ascii_digit()).collect();
+        assert_eq!(u_digits, o_acct1);
+        assert_ne!(u_digits, "123456789");
+
+        // Integer FPE parity & reversed row order independence
+        assert_eq!(u1[0]["seq_id"], o1[1]["seq_id"]);
+        assert_eq!(u1[1]["seq_id"], o1[0]["seq_id"]);
+        assert_ne!(u1[0]["seq_id"], u1[1]["seq_id"]);
+        assert!(u1[0]["seq_id"].is_i64());
+
+        // Fail-closed privacy guard: alphabetic prefix in preserve_format = true must error
+        let mut anon_bad =
+            Anonymizer::new(policy.clone(), Some(test_salt()), AnonymizeOptions::default())
+                .unwrap();
+        let err = anon_bad
+            .anonymize_records(
+                "users",
+                vec![serde_json::json!({"account_no": "JASON-123456789", "seq_id": 42})],
+            )
+            .unwrap_err();
+        assert!(matches!(err, MocksmithError::Anonymize { .. }));
+        assert!(!err.to_string().contains("JASON"));
+
+        // Integer domain overflow (>= 10^width) must fail closed
+        let err_ovf = anon_bad
+            .anonymize_records(
+                "users",
+                vec![serde_json::json!({"account_no": "123-456-789", "seq_id": 100_000_000})],
+            )
+            .unwrap_err();
+        assert!(matches!(err_ovf, MocksmithError::Anonymize { .. }));
+    }
+
+    #[test]
+    fn fpe_preserve_nulls_false_obeys_on_parse_error() {
+        let toml_redact = r#"
+version = 1
+[defaults]
+preserve_nulls = false
+[columns."u.acct"]
+strategy = "fpe"
+width = 8
+on_parse_error = "redact"
+"#;
+        let policy = Policy::from_toml_str(toml_redact).unwrap();
+        let mut anon =
+            Anonymizer::new(policy, Some(test_salt()), AnonymizeOptions::default()).unwrap();
+        let (out, _) = anon
+            .anonymize_records("u", vec![serde_json::json!({"acct": null})])
+            .unwrap();
+        assert_eq!(out[0]["acct"], "[REDACTED]");
     }
 
     #[derive(Clone, Default)]
