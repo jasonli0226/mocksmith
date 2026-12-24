@@ -8,6 +8,16 @@ use crate::generator::data::{
     CITIES, COMPANIES, COUNTRIES, CURRENCIES, FIRST_NAMES, LAST_NAMES, SAFE_DOMAINS, STREETS, WORDS,
 };
 use crate::ir::{Constraints, FieldSchema, FieldType, ModelSchema, SemanticKind};
+use crate::stats::{EmpiricalCdf, WeightedCategory};
+
+#[derive(Debug, Default)]
+pub(crate) struct FieldHint<'a> {
+    pub(crate) null_ratio: Option<f64>,
+    pub(crate) numeric_cdf: Option<&'a EmpiricalCdf>,
+    pub(crate) categorical_weights: Option<&'a [WeightedCategory]>,
+    pub(crate) bool_true_ratio: Option<f64>,
+    pub(crate) string_len_cdf: Option<&'a EmpiricalCdf>,
+}
 
 pub(crate) fn generate_field(
     rng: &mut MockRng,
@@ -15,7 +25,21 @@ pub(crate) fn generate_field(
     is_required: bool,
     null_ratio_hint: Option<f64>,
 ) -> Result<Value> {
+    let hint = null_ratio_hint.map(|r| FieldHint {
+        null_ratio: Some(r),
+        ..FieldHint::default()
+    });
+    generate_field_with_hint(rng, field, is_required, hint.as_ref())
+}
+
+pub(crate) fn generate_field_with_hint(
+    rng: &mut MockRng,
+    field: &FieldSchema,
+    is_required: bool,
+    hint: Option<&FieldHint<'_>>,
+) -> Result<Value> {
     if field.nullable && !matches!(field.ty, FieldType::Null) {
+        let null_ratio_hint = hint.and_then(|h| h.null_ratio);
         let prob = null_ratio_hint.unwrap_or(if is_required { 0.05 } else { 0.15 });
         if rng.chance(prob) {
             return Ok(Value::Null);
@@ -24,18 +48,34 @@ pub(crate) fn generate_field(
 
     match &field.ty {
         FieldType::Null => Ok(Value::Null),
-        FieldType::Bool => Ok(Value::Bool(rng.chance(0.5))),
-        FieldType::Integer => Ok(generate_integer(rng, &field.constraints)),
-        FieldType::Float => Ok(generate_float(rng, &field.constraints)),
+        FieldType::Bool => {
+            let p = hint.and_then(|h| h.bool_true_ratio).unwrap_or(0.5);
+            Ok(Value::Bool(rng.chance(p)))
+        }
+        FieldType::Integer => Ok(generate_integer(
+            rng,
+            &field.constraints,
+            hint.and_then(|h| h.numeric_cdf),
+        )),
+        FieldType::Float => Ok(generate_float(
+            rng,
+            &field.constraints,
+            hint.and_then(|h| h.numeric_cdf),
+        )),
         FieldType::Uuid => Ok(Value::String(generate_uuid(rng))),
         FieldType::Date => Ok(Value::String(generate_date(rng))),
         FieldType::DateTime => Ok(Value::String(generate_datetime(rng))),
-        FieldType::Enum(variants) => Ok(rng.choose(variants).clone()),
+        FieldType::Enum(variants) => Ok(sample_weighted_enum(
+            rng,
+            variants,
+            hint.and_then(|h| h.categorical_weights),
+        )),
         FieldType::Const(v) => Ok(v.clone()),
         FieldType::String => Ok(Value::String(generate_string(
             rng,
             field.semantic,
             &field.constraints,
+            hint,
         ))),
         FieldType::Array(item_schema) => generate_array(rng, item_schema, &field.constraints),
         FieldType::Object(model) => generate_object(rng, model),
@@ -44,7 +84,7 @@ pub(crate) fn generate_field(
                 return Ok(Value::Null);
             }
             let chosen = rng.choose(variants);
-            generate_field(rng, chosen, true, None)
+            generate_field_with_hint(rng, chosen, true, None)
         }
     }
 }
@@ -90,19 +130,66 @@ fn generate_array(
     Ok(Value::Array(items))
 }
 
-fn generate_integer(rng: &mut MockRng, c: &Constraints) -> Value {
+fn sample_weighted_enum(
+    rng: &mut MockRng,
+    variants: &[Value],
+    weights: Option<&[WeightedCategory]>,
+) -> Value {
+    if let Some(entries) = weights {
+        let filtered: Vec<(&Value, f64)> = entries
+            .iter()
+            .filter(|e| e.weight.is_finite() && e.weight > 0.0 && variants.contains(&e.value))
+            .map(|e| (&e.value, e.weight))
+            .collect();
+        if let Some(chosen) = choose_weighted(rng, &filtered) {
+            return chosen.clone();
+        }
+    }
+    rng.choose(variants).clone()
+}
+
+fn choose_weighted<'a, T>(rng: &mut MockRng, items: &[(&'a T, f64)]) -> Option<&'a T> {
+    if items.is_empty() {
+        return None;
+    }
+    let total: f64 = items.iter().map(|(_, w)| *w).sum();
+    if !total.is_finite() || total <= 0.0 {
+        return None;
+    }
+    let target = rng.range_f64(0.0, total);
+    let mut cum = 0.0;
+    for &(item, w) in items {
+        cum += w;
+        if target <= cum {
+            return Some(item);
+        }
+    }
+    Some(items.last()?.0)
+}
+
+fn generate_integer(rng: &mut MockRng, c: &Constraints, cdf: Option<&EmpiricalCdf>) -> Value {
     let (low, high) = c.effective_int_bounds();
-    let mut val = rng.range_i64(low, high);
+    let mut val = cdf
+        .and_then(|d| d.sample_bounded(rng, low as f64, high as f64))
+        .map(|x| (x.round() as i64).clamp(low, high))
+        .unwrap_or_else(|| rng.range_i64(low, high));
+
     if let Some(mult) = c.multiple_of {
         if mult > 0.0 && mult.is_finite() {
             val = align_int_to_multiple(val, low, high, mult);
+            // Post-alignment bound guarantee: if alignment escaped [low, high], pick nearest valid multiple in bounds.
+            if val < low || val > high {
+                val = align_int_to_multiple(rng.range_i64(low, high), low, high, mult)
+                    .clamp(low, high);
+            }
         }
     }
     Value::Number(Number::from(val))
 }
 
 /// Align an integer to an exact multiple of `mult` (including fractional multiples
-/// such as `2.5`, whose integer multiples are multiples of `5`).
+/// such as `2.5`, whose integer multiples are multiples of `5`), staying strictly
+/// within `[low, high]` whenever at least one valid multiple exists in that range.
 pub(crate) fn align_int_to_multiple(val: i64, low: i64, high: i64, mult: f64) -> i64 {
     // Find smallest positive integer step that is an exact multiple of `mult`.
     let step: i64 = if (mult.fract()).abs() < 1e-9 {
@@ -117,15 +204,40 @@ pub(crate) fn align_int_to_multiple(val: i64, low: i64, high: i64, mult: f64) ->
             .unwrap_or_else(|| (mult.round() as i64).max(1))
     };
 
-    let aligned = (val / step) * step;
-    if aligned < low {
-        let bumped = aligned.saturating_add(step);
-        if bumped <= high { bumped } else { aligned }
-    } else if aligned > high {
-        let lowered = aligned.saturating_sub(step);
-        if lowered >= low { lowered } else { aligned }
+    let aligned = val.div_euclid(step).saturating_mul(step);
+    let cand_lo = if aligned < low {
+        aligned.saturating_add(step)
     } else {
         aligned
+    };
+    let cand_hi = if aligned > high {
+        aligned.saturating_sub(step)
+    } else {
+        aligned.saturating_add(step)
+    };
+
+    let lo_ok = cand_lo >= low && cand_lo <= high;
+    let hi_ok = cand_hi >= low && cand_hi <= high;
+    match (lo_ok, hi_ok) {
+        (true, true) => {
+            if val.abs_diff(cand_lo) <= val.abs_diff(cand_hi) {
+                cand_lo
+            } else {
+                cand_hi
+            }
+        }
+        (true, false) => cand_lo,
+        (false, true) => cand_hi,
+        (false, false) => {
+            // Find smallest multiple >= low directly using Euclidean division.
+            let rem = low.rem_euclid(step);
+            let first = if rem == 0 {
+                low
+            } else {
+                low.saturating_add(step - rem)
+            };
+            if first <= high { first } else { val.clamp(low, high) }
+        }
     }
 }
 
@@ -139,13 +251,21 @@ pub(crate) fn round_to_scale(val: f64, scale: u8) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
-fn generate_float(rng: &mut MockRng, c: &Constraints) -> Value {
+fn generate_float(rng: &mut MockRng, c: &Constraints, cdf: Option<&EmpiricalCdf>) -> Value {
     let (low, high) = c.effective_float_bounds();
-    let mut val = rng.range_f64(low, high);
+    let mut val = cdf
+        .and_then(|d| d.sample_bounded(rng, low, high))
+        .unwrap_or_else(|| rng.range_f64(low, high));
+
     if let Some(mult) = c.multiple_of {
-        if mult > 0.0 {
-            val = (val / mult).round() * mult;
-            val = val.clamp(low, high);
+        if mult > 0.0 && mult.is_finite() {
+            let mut aligned = (val / mult).round() * mult;
+            if aligned < low {
+                aligned = (low / mult).ceil() * mult;
+            } else if aligned > high {
+                aligned = (high / mult).floor() * mult;
+            }
+            val = aligned.clamp(low, high);
         }
     } else if let Some(scale) = c.decimal_scale {
         val = round_to_scale(val, scale).clamp(low, high);
@@ -154,6 +274,20 @@ fn generate_float(rng: &mut MockRng, c: &Constraints) -> Value {
         val = (val * 100.0).round() / 100.0;
         val = val.clamp(low, high);
     }
+
+    // Ensure rounding never lands on an exclusive boundary.
+    let hits_ex_min = c.exclusive_min_float.is_some_and(|ex| val <= ex);
+    let hits_ex_max = c.exclusive_max_float.is_some_and(|ex| val >= ex);
+    if hits_ex_min || hits_ex_max {
+        let mid = low + (high - low) * 0.5;
+        if mid.is_finite()
+            && c.exclusive_min_float.is_none_or(|ex| mid > ex)
+            && c.exclusive_max_float.is_none_or(|ex| mid < ex)
+        {
+            val = mid;
+        }
+    }
+
     if val == 0.0 {
         val = 0.0;
     }
@@ -282,6 +416,7 @@ fn generate_string(
     rng: &mut MockRng,
     semantic: Option<SemanticKind>,
     constraints: &Constraints,
+    hint: Option<&FieldHint<'_>>,
 ) -> String {
     // If a regex pattern is specified, attempt pattern-friendly synthesis first.
     if let Some(pat) = &constraints.pattern {
@@ -301,9 +436,40 @@ fn generate_string(
         return fit_string_length(format!("{hour:02}:{min:02}:{sec:02}"), constraints);
     }
 
+    // Weighted categorical synthesis for non-PII low-cardinality strings.
+    if semantic.is_none() {
+        if let Some(entries) = hint.and_then(|h| h.categorical_weights) {
+            let min_len = constraints.min_len.unwrap_or(0);
+            let max_len = constraints.max_len.unwrap_or(usize::MAX);
+            let filtered: Vec<(&str, f64)> = entries
+                .iter()
+                .filter_map(|e| {
+                    let s = e.value.as_str()?;
+                    let len = s.chars().count();
+                    if e.weight.is_finite() && e.weight > 0.0 && len >= min_len && len <= max_len {
+                        Some((s, e.weight))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if let Some(chosen) = choose_weighted_str(rng, &filtered) {
+                return chosen.to_string();
+            }
+        }
+    }
+
     let raw = match semantic {
         Some(kind) => generate_semantic_string(rng, kind),
         None => {
+            if let Some(len_cdf) = hint.and_then(|h| h.string_len_cdf) {
+                let low = constraints.min_len.unwrap_or(1) as f64;
+                let high = constraints.max_len.unwrap_or(256).max(constraints.min_len.unwrap_or(1)) as f64;
+                if let Some(sampled) = len_cdf.sample_bounded(rng, low, high) {
+                    let target = (sampled.round() as usize).clamp(low as usize, high as usize);
+                    return synthesize_words_of_len(rng, target, constraints);
+                }
+            }
             let w1 = rng.choose(WORDS);
             let w2 = rng.choose(WORDS);
             format!("{w1}-{w2}")
@@ -311,6 +477,40 @@ fn generate_string(
     };
 
     fit_string_length(raw, constraints)
+}
+
+fn choose_weighted_str<'a>(rng: &mut MockRng, items: &[(&'a str, f64)]) -> Option<&'a str> {
+    if items.is_empty() {
+        return None;
+    }
+    let total: f64 = items.iter().map(|(_, w)| *w).sum();
+    if !total.is_finite() || total <= 0.0 {
+        return None;
+    }
+    let target = rng.range_f64(0.0, total);
+    let mut cum = 0.0;
+    for &(s, w) in items {
+        cum += w;
+        if target <= cum {
+            return Some(s);
+        }
+    }
+    Some(items.last()?.0)
+}
+
+fn synthesize_words_of_len(rng: &mut MockRng, target_len: usize, constraints: &Constraints) -> String {
+    if target_len == 0 {
+        return fit_string_length(String::new(), constraints);
+    }
+    let mut out = String::with_capacity(target_len + 8);
+    while out.chars().count() < target_len {
+        if !out.is_empty() {
+            out.push('-');
+        }
+        out.push_str(rng.choose(WORDS));
+    }
+    let fitted: String = out.chars().take(target_len).collect();
+    fit_string_length(fitted, constraints)
 }
 
 fn generate_base64_string(rng: &mut MockRng, constraints: &Constraints) -> String {

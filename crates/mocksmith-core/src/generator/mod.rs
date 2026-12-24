@@ -110,12 +110,27 @@ pub enum Profile {
     Minimal,
 }
 
+/// Distribution mode controlling whether empirical [`GenerationHints`] are applied
+/// under [`Profile::Realistic`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DistributionMode {
+    /// Apply empirical hints when available; otherwise fall back to uniform sampling.
+    #[default]
+    Auto,
+    /// Require empirical hints; callers validate that hints were supplied and matched.
+    Empirical,
+    /// Ignore empirical hints and sample uniformly within schema constraints.
+    Uniform,
+}
+
 /// Configuration options for [`Generator`].
 #[derive(Debug, Clone)]
 pub struct GenerateOptions {
     pub seed_source: SeedSource,
     pub profile: Profile,
     pub hints: GenerationHints,
+    pub distribution: DistributionMode,
 }
 
 impl Default for GenerateOptions {
@@ -124,6 +139,7 @@ impl Default for GenerateOptions {
             seed_source: SeedSource::default(),
             profile: Profile::Realistic,
             hints: GenerationHints::default(),
+            distribution: DistributionMode::Auto,
         }
     }
 }
@@ -141,6 +157,11 @@ impl GenerateOptions {
 
     pub fn hints(mut self, hints: GenerationHints) -> Self {
         self.hints = hints;
+        self
+    }
+
+    pub fn distribution(mut self, distribution: DistributionMode) -> Self {
+        self.distribution = distribution;
         self
     }
 }
@@ -210,14 +231,29 @@ impl Generator {
 
         for (name, field) in &fields {
             let is_required = required.iter().any(|r| r == name);
-            let null_ratio = self.options.hints.null_ratios.get(name).copied();
+            let field_hint = if self.options.distribution != DistributionMode::Uniform {
+                Some(realistic::FieldHint {
+                    null_ratio: self.options.hints.null_ratios.get(name).copied(),
+                    numeric_cdf: self.options.hints.numeric_cdfs.get(name),
+                    categorical_weights: self.options.hints.categorical_weights.get(name).map(Vec::as_slice),
+                    bool_true_ratio: self.options.hints.bool_true_ratios.get(name).copied(),
+                    string_len_cdf: self.options.hints.string_len_cdfs.get(name),
+                })
+            } else {
+                None
+            };
 
             let mut val = if field.constraints.auto_increment
                 && matches!(field.ty, crate::ir::FieldType::Integer)
             {
                 auto_increment_value(name, field, row_index)?
             } else {
-                realistic::generate_field(&mut self.rng, field, is_required, null_ratio)?
+                realistic::generate_field_with_hint(
+                    &mut self.rng,
+                    field,
+                    is_required,
+                    field_hint.as_ref(),
+                )?
             };
 
             if field.constraints.unique {
@@ -251,7 +287,12 @@ impl Generator {
                         }
                         break;
                     }
-                    val = realistic::generate_field(&mut self.rng, field, is_required, null_ratio)?;
+                    val = realistic::generate_field_with_hint(
+                        &mut self.rng,
+                        field,
+                        is_required,
+                        field_hint.as_ref(),
+                    )?;
                 }
             }
 

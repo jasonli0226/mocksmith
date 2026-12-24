@@ -1177,6 +1177,7 @@ strategy = "generalize"
             max: None,
             min_len: None,
             max_len: None,
+            quantiles: None,
             detected_pii: pii,
             pii_class: pii
                 .map(SemanticKind::default_pii_class)
@@ -1200,6 +1201,7 @@ strategy = "generalize"
                 mk_col("email", "string", Some(SemanticKind::Email)),
                 mk_col("tier", "string", None),
             ],
+            hints: crate::stats::GenerationHints::default(),
         };
 
         let policy = Policy::from_dataset_stats(&[("users".to_string(), &stats)]).unwrap();
