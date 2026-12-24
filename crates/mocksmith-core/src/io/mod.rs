@@ -1,9 +1,24 @@
 pub mod csv;
 pub mod json;
+pub mod parquet;
 pub mod reader;
 pub mod sql;
 
-pub use reader::{RecordReader, create_reader, sniff_data_format};
+#[cfg(feature = "parquet")]
+pub use parquet::{
+    ArrowSchemaRef, ParquetRecordReader, ParquetRecordWriter, create_parquet_writer,
+    create_parquet_writer_from_arrow_schema, derive_output_arrow_schema,
+    infer_arrow_schema_from_records, infer_from_parquet, model_to_arrow_schema,
+    read_parquet_arrow_schema_from_bytes, read_parquet_arrow_schema_from_file,
+    read_parquet_arrow_schema_from_shared_bytes, validate_parquet_write_options,
+};
+pub use parquet::{
+    DEFAULT_PARQUET_ROW_GROUP_SIZE, MAX_PARQUET_ROW_GROUP_SIZE, MAX_STDIN_PARQUET_BYTES,
+    ParquetCompression, ParquetWriteOptions, parquet_disabled_error,
+};
+pub use reader::{
+    RecordReader, create_reader, is_parquet_magic, sniff_data_format, sniff_data_format_bytes,
+};
 pub use sql::{MultiTableJsonWriter, MultiTableSqlWriter, SqlInsertWriter, SqlWriterOptions};
 
 use std::io::Write;
@@ -23,6 +38,7 @@ pub enum OutputFormat {
     Jsonl,
     Csv,
     Sql,
+    Parquet,
 }
 
 /// Counting wrapper enforcing optional `--max-bytes` limits.
@@ -113,6 +129,9 @@ pub fn create_writer_with_sql<W: Write + 'static>(
             profile,
             sql_options,
         )?)),
+        OutputFormat::Parquet => Err(MocksmithError::InvalidArgument(
+            "Parquet writers require create_parquet_writer() with a Send binary sink".to_string(),
+        )),
     }
 }
 
@@ -132,6 +151,9 @@ pub fn create_dynamic_writer<W: Write + 'static>(
         )?)),
         OutputFormat::Sql => Err(MocksmithError::InvalidArgument(
             "SQL output format is not supported by anonymize".to_string(),
+        )),
+        OutputFormat::Parquet => Err(MocksmithError::InvalidArgument(
+            "Parquet writers require create_parquet_writer_from_arrow_schema() with a Send binary sink".to_string(),
         )),
     }
 }

@@ -288,9 +288,11 @@ impl Anonymizer {
         output_format: OutputFormat,
     ) -> Result<(String, DatasetAnonymizeStats)> {
         policy::validate_alias(alias)?;
-        if input_format == OutputFormat::Sql || output_format == OutputFormat::Sql {
+        if matches!(input_format, OutputFormat::Sql | OutputFormat::Parquet)
+            || matches!(output_format, OutputFormat::Sql | OutputFormat::Parquet)
+        {
             return Err(MocksmithError::InvalidArgument(
-                "SQL format is not supported for anonymize_text".to_string(),
+                "SQL and Parquet formats are not supported for anonymize_text".to_string(),
             ));
         }
 

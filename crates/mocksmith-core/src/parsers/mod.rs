@@ -20,6 +20,7 @@ pub enum SchemaInputFormat {
     Csv,
     Json,
     Jsonl,
+    Parquet,
 }
 
 impl SchemaInputFormat {
@@ -34,6 +35,7 @@ impl SchemaInputFormat {
                     "csv" => return Self::Csv,
                     "jsonl" | "ndjson" => return Self::Jsonl,
                     "sql" | "ddl" => return Self::Sql,
+                    "parquet" => return Self::Parquet,
                     "yaml" | "yml" => return sniff_yaml_kind(content_hint),
                     "json" => {
                         let sniffed = sniff_json_kind(content_hint);
@@ -264,9 +266,68 @@ pub fn load_schema_with_options(
                 warnings: Vec::new(),
             })
         }
+        SchemaInputFormat::Parquet => Err(MocksmithError::InvalidArgument(
+            "Parquet files are binary; use load_schema_from_parquet_file() or load_schema_from_parquet_bytes()".to_string(),
+        )),
         SchemaInputFormat::Auto => Err(MocksmithError::InvalidArgument(
             "could not determine input schema format".to_string(),
         )),
+    }
+}
+
+/// Infer a [`LoadedSchema`] directly from a local Parquet file without loading it as UTF-8.
+pub fn load_schema_from_parquet_file(
+    path: &Path,
+    infer_options: &infer::InferOptions,
+) -> Result<LoadedSchema> {
+    #[cfg(feature = "parquet")]
+    {
+        let mut reader = crate::io::parquet::ParquetRecordReader::from_file(
+            path,
+            crate::anonymize::DEFAULT_BATCH_SIZE,
+        )?;
+        let label = path.display().to_string();
+        let (graph, stats) =
+            crate::io::parquet::infer_from_parquet(&mut reader, &label, infer_options)?;
+        Ok(LoadedSchema {
+            graph,
+            stats: Some(stats),
+            resolved_format: SchemaInputFormat::Parquet,
+            warnings: Vec::new(),
+        })
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (path, infer_options);
+        Err(crate::io::parquet_disabled_error())
+    }
+}
+
+/// Infer a [`LoadedSchema`] directly from in-memory Parquet bytes (e.g. `stdin`).
+pub fn load_schema_from_parquet_bytes(
+    bytes: Vec<u8>,
+    path_label: &str,
+    infer_options: &infer::InferOptions,
+) -> Result<LoadedSchema> {
+    #[cfg(feature = "parquet")]
+    {
+        let mut reader = crate::io::parquet::ParquetRecordReader::from_bytes(
+            bytes,
+            crate::anonymize::DEFAULT_BATCH_SIZE,
+        )?;
+        let (graph, stats) =
+            crate::io::parquet::infer_from_parquet(&mut reader, path_label, infer_options)?;
+        Ok(LoadedSchema {
+            graph,
+            stats: Some(stats),
+            resolved_format: SchemaInputFormat::Parquet,
+            warnings: Vec::new(),
+        })
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (bytes, path_label, infer_options);
+        Err(crate::io::parquet_disabled_error())
     }
 }
 

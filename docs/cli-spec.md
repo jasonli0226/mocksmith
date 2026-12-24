@@ -62,7 +62,7 @@ Generate deterministic synthetic records from a schema or sample file.
 ```bash
 mocksmith generate \
   --schema <PATH|-> \
-  [--schema-type auto|json-schema|openapi|sql|csv|json|jsonl] \
+  [--schema-type auto|json-schema|openapi|sql|csv|json|jsonl|parquet] \
   [--component <NAME>] \
   [--table <NAME>] \
   [--table-rows <TABLE=N>...] \
@@ -73,9 +73,11 @@ mocksmith generate \
   [--profile realistic|edge-cases|minimal] \
   [--distribution auto|empirical|uniform] \
   [--distribution-from <PATH|->] \
-  [--format json|jsonl|csv|sql] \
+  [--format json|jsonl|csv|sql|parquet] \
   [--sql-dialect generic|postgres|mysql|sqlite] \
   [--sql-batch-size <N>] \
+  [--parquet-compression snappy|zstd|gzip|none] \
+  [--parquet-row-group-size <N>] \
   [--output <PATH> | --out-dir <DIR>] \
   [--validate] \
   [--report none|text|json] \
@@ -130,7 +132,7 @@ Scan one or more datasets to infer schema, aggregate stats, and likely PII colum
 
 ```bash
 mocksmith inspect <INPUT...> \
-  [--format auto|csv|json|jsonl] \
+  [--format auto|csv|json|jsonl|parquet] \
   [--alias <NAME=PATH>...] \
   [--sample-rows <N>] \
   [--show-top-values] \
@@ -206,7 +208,7 @@ mocksmith validate \
   [--schema-type auto|json-schema|openapi] \
   [--component <NAME>] \
   <INPUT|-> \
-  [--format auto|json|jsonl|csv] \
+  [--format auto|json|jsonl|csv|parquet] \
   [--max-errors <N>] \
   [--json]
 ```
@@ -228,7 +230,9 @@ mocksmith anonymize <INPUT...> \
   [--allow-weak-salt] \
   [--verify-unique] \
   [--output <PATH> | --out-dir <DIR>] \
-  [--format auto|csv|json|jsonl] \
+  [--format auto|csv|json|jsonl|parquet] \
+  [--parquet-compression snappy|zstd|gzip|none] \
+  [--parquet-row-group-size <N>] \
   [--max-bytes <N>] \
   [--sample-rows <N>] \
   [--jobs <N>] \
@@ -237,7 +241,7 @@ mocksmith anonymize <INPUT...> \
   [--report-file <PATH>]
 ```
 
-* `--format` selects the **output** format (`auto` preserves each input's format). Parquet support is planned for a future release.
+* `--format` selects the **output** format (`auto` preserves each input's format, including Apache Arrow / Parquet streaming when built with the `parquet` feature—enabled by default in `mocksmith-cli`). Parquet inputs are detected via `.parquet` extension or `PAR1` magic bytes (local files stream in $O(\text{batch})$ memory; `stdin` Parquet buffers up to 256 MiB). `--parquet-row-group-size` defaults to `65536` (`1..=1048576`).
 
 #### Multi-File Disambiguation Rules
 * Policy column prefixes (e.g., `"users.email"`) resolve to each input's **filename stem** (e.g., `users.csv` → `users`), or an explicit `--alias users=prod_users.csv` override.

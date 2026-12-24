@@ -45,7 +45,7 @@
               ┌───────────────────────────────┐
               │         Output Writers        │
               │  JSON · JSONL · CSV · SQL     │
-              │  (Parquet planned)            │
+              │  Parquet (Arrow, feature-gated)│
               └───────────────────────────────┘
 ```
 

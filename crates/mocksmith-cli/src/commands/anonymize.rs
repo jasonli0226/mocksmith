@@ -10,13 +10,16 @@ use serde_json::Value;
 use tempfile::NamedTempFile;
 
 use mocksmith_core::{
-    AnonymizeOptions, Anonymizer, ColumnPlan, DatasetStats, InferOptions, MocksmithError,
-    OutputFormat, Policy, Result, Salt, SchemaInputFormat, create_dynamic_writer, create_reader,
-    parsers,
+    AnonymizeOptions, Anonymizer, ColumnPlan, DEFAULT_PARQUET_ROW_GROUP_SIZE, DatasetStats,
+    InferOptions, MAX_STDIN_PARQUET_BYTES, MocksmithError, OutputFormat, ParquetWriteOptions,
+    Policy, RecordWriter, Result, Salt, SchemaInputFormat, create_dynamic_writer, create_reader,
+    is_parquet_magic, parsers,
 };
 
 use crate::ExitStatus;
-use crate::commands::{ResolvedInput, resolve_input_aliases};
+use crate::commands::{
+    CliParquetCompression, ResolvedInput, build_parquet_write_options, resolve_input_aliases,
+};
 use crate::report::{CommandReport, ReportFormat, ReportMetrics};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -26,6 +29,7 @@ pub enum AnonymizeOutputFormat {
     Csv,
     Json,
     Jsonl,
+    Parquet,
 }
 
 #[derive(Debug, Args)]
@@ -73,6 +77,14 @@ pub struct AnonymizeArgs {
     /// Output serialization format (`auto` preserves each input's format).
     #[arg(short, long, value_enum, default_value_t = AnonymizeOutputFormat::Auto)]
     pub format: AnonymizeOutputFormat,
+
+    /// Parquet compression codec when writing Parquet output (default: snappy).
+    #[arg(long, value_enum, default_value_t = CliParquetCompression::Snappy)]
+    pub parquet_compression: CliParquetCompression,
+
+    /// Maximum rows per Parquet row group (1..=1048576, default: 65536).
+    #[arg(long, default_value_t = DEFAULT_PARQUET_ROW_GROUP_SIZE)]
+    pub parquet_row_group_size: usize,
 
     /// Optional hard cap on output bytes per file (exit 2 when exceeded).
     #[arg(long)]
@@ -129,6 +141,8 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
             "--jobs must be at least 1".to_string(),
         ));
     }
+    let parquet_options =
+        build_parquet_write_options(args.parquet_compression, args.parquet_row_group_size)?;
 
     let resolved_inputs = resolve_input_aliases(&args.inputs, &args.aliases)?;
 
@@ -147,16 +161,31 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
     // Load and validate optional salt upfront.
     let salt = load_salt(&args, &mut warnings)?;
 
-    // Buffer stdin once if needed (for `--auto` or `--format auto` detection on `-`).
-    let mut stdin_buf: Option<Vec<u8>> = None;
-    if resolved_inputs.iter().any(|r| r.path == "-") {
-        let mut bytes = Vec::new();
-        std::io::stdin().read_to_end(&mut bytes)?;
-        stdin_buf = Some(bytes);
-    }
+    // Buffer stdin once if needed, enforcing MAX_STDIN_PARQUET_BYTES at allocation time for Parquet.
+    #[cfg(feature = "parquet")]
+    let stdin_shared: Option<bytes::Bytes> = if resolved_inputs.iter().any(|r| r.path == "-") {
+        Some(bytes::Bytes::from(read_stdin_with_parquet_cap()?))
+    } else {
+        None
+    };
+    #[cfg(not(feature = "parquet"))]
+    let stdin_shared: Option<Vec<u8>> = if resolved_inputs.iter().any(|r| r.path == "-") {
+        Some(read_stdin_with_parquet_cap()?)
+    } else {
+        None
+    };
+    let stdin_slice: Option<&[u8]> = stdin_shared.as_deref();
 
     // Detect input/output formats and compute safe output paths.
-    let targets = prepare_targets(&resolved_inputs, &args, stdin_buf.as_deref())?;
+    let targets = prepare_targets(&resolved_inputs, &args, stdin_slice)?;
+
+    #[cfg(not(feature = "parquet"))]
+    if targets
+        .iter()
+        .any(|t| t.in_format == OutputFormat::Parquet || t.out_format == OutputFormat::Parquet)
+    {
+        return Err(mocksmith_core::parquet_disabled_error());
+    }
 
     // Load or infer policy.
     let policy = if let Some(policy_path) = &args.policy {
@@ -172,7 +201,7 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
             "--auto mode uses heuristic PII detection and is best-effort; use a human-reviewed policy.toml for production datasets. Note: keys appearing only beyond --sample-rows in heterogeneous JSON/JSONL inputs will fail closed during execution."
                 .to_string(),
         );
-        infer_auto_policy(&targets, args.sample_rows, stdin_buf.as_deref())?
+        infer_auto_policy(&targets, args.sample_rows, stdin_shared.as_ref())?
     };
 
     // Enforce salt presence whenever pseudonymize or fpe is used (warn in dry-run, fail in execute).
@@ -212,7 +241,7 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
             &anonymizer,
             &targets,
             args.sample_rows,
-            stdin_buf.as_deref(),
+            stdin_shared.as_ref(),
         )?;
         let report = CommandReport {
             report_version: "1",
@@ -248,11 +277,14 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
     }
 
     for target in &targets {
-        let mut reader = open_record_reader(target, stdin_buf.as_deref())?;
+        let (mut reader, in_arrow_schema) =
+            open_record_reader_with_schema(target, stdin_shared.as_ref())?;
 
-        // Prepare headers if output format is CSV.
+        // Prepare headers if output format is CSV (or CSV -> Parquet 0-row fallback).
         let mut buffered_first_batch: Option<Vec<Value>> = None;
-        let csv_headers = if target.out_format == OutputFormat::Csv {
+        let csv_headers = if target.out_format == OutputFormat::Csv
+            || (target.out_format == OutputFormat::Parquet && target.in_format == OutputFormat::Csv)
+        {
             if let Some(in_headers) = reader.headers() {
                 anonymizer.resolve_csv_output_headers(&target.input.alias, in_headers)?
             } else {
@@ -282,11 +314,15 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
             std::fs::create_dir_all(parent)?;
             let temp = NamedTempFile::new_in(parent)?;
             let handle = temp.as_file().try_clone()?;
-            let writer = create_dynamic_writer(
+            let writer = build_anonymize_writer(
                 BufWriter::new(handle),
-                target.out_format,
+                target,
+                &in_arrow_schema,
+                anonymizer.policy(),
                 csv_headers,
                 args.max_bytes,
+                &parquet_options,
+                &mut warnings,
             )?;
             let stats =
                 anonymizer.anonymize_stream(&target.input.alias, &mut chained_reader, writer)?;
@@ -294,8 +330,16 @@ pub fn run(args: AnonymizeArgs) -> Result<ExitStatus> {
             stats
         } else {
             let stdout = BufWriter::new(std::io::stdout());
-            let writer =
-                create_dynamic_writer(stdout, target.out_format, csv_headers, args.max_bytes)?;
+            let writer = build_anonymize_writer(
+                stdout,
+                target,
+                &in_arrow_schema,
+                anonymizer.policy(),
+                csv_headers,
+                args.max_bytes,
+                &parquet_options,
+                &mut warnings,
+            )?;
             anonymizer.anonymize_stream(&target.input.alias, &mut chained_reader, writer)?
         };
 
@@ -402,6 +446,7 @@ fn prepare_targets(
             AnonymizeOutputFormat::Csv => OutputFormat::Csv,
             AnonymizeOutputFormat::Json => OutputFormat::Json,
             AnonymizeOutputFormat::Jsonl => OutputFormat::Jsonl,
+            AnonymizeOutputFormat::Parquet => OutputFormat::Parquet,
         };
 
         let out_path = if let Some(single) = &args.output {
@@ -461,8 +506,26 @@ fn detect_input_format(input: &ResolvedInput, stdin_buf: Option<&[u8]>) -> Resul
                 "csv" => return Ok(OutputFormat::Csv),
                 "jsonl" | "ndjson" => return Ok(OutputFormat::Jsonl),
                 "json" => return Ok(OutputFormat::Json),
+                "parquet" => return Ok(OutputFormat::Parquet),
                 _ => {}
             }
+        }
+    }
+
+    if input.path == "-" {
+        if is_parquet_magic(stdin_buf.unwrap_or_default()) {
+            return Ok(OutputFormat::Parquet);
+        }
+    } else {
+        let mut f = File::open(&input.path).map_err(|e| {
+            MocksmithError::Io(std::io::Error::new(
+                e.kind(),
+                format!("failed to open '{}': {e}", input.path),
+            ))
+        })?;
+        let mut magic = [0u8; 4];
+        if f.read(&mut magic)? == 4 && is_parquet_magic(&magic) {
+            return Ok(OutputFormat::Parquet);
         }
     }
 
@@ -501,13 +564,66 @@ fn detect_input_format(input: &ResolvedInput, stdin_buf: Option<&[u8]>) -> Resul
     }
 }
 
-fn open_record_reader(
+#[cfg(feature = "parquet")]
+type StdinShared = bytes::Bytes;
+#[cfg(not(feature = "parquet"))]
+type StdinShared = Vec<u8>;
+
+#[cfg(feature = "parquet")]
+type OptionalArrowSchema = Option<mocksmith_core::ArrowSchemaRef>;
+#[cfg(not(feature = "parquet"))]
+type OptionalArrowSchema = Option<()>;
+
+fn read_stdin_with_parquet_cap() -> Result<Vec<u8>> {
+    let mut stdin = std::io::stdin();
+    let mut head = Vec::with_capacity(4);
+    stdin.by_ref().take(4).read_to_end(&mut head)?;
+    if is_parquet_magic(&head) {
+        let mut buf = head;
+        let remaining = (MAX_STDIN_PARQUET_BYTES as u64).saturating_sub(buf.len() as u64);
+        stdin.by_ref().take(remaining + 1).read_to_end(&mut buf)?;
+        if buf.len() > MAX_STDIN_PARQUET_BYTES {
+            return Err(MocksmithError::InvalidArgument(format!(
+                "stdin Parquet input exceeds {MAX_STDIN_PARQUET_BYTES} byte limit; pass a file path instead for O(batch) streaming"
+            )));
+        }
+        Ok(buf)
+    } else {
+        let mut buf = head;
+        stdin.read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+}
+
+fn open_record_reader_with_schema(
     target: &PreparedTarget,
-    stdin_buf: Option<&[u8]>,
-) -> Result<Box<dyn mocksmith_core::RecordReader>> {
-    if target.input.path == "-" {
-        let bytes = stdin_buf.unwrap_or_default().to_vec();
-        create_reader(Cursor::new(bytes), target.in_format)
+    stdin_buf: Option<&StdinShared>,
+) -> Result<(Box<dyn mocksmith_core::RecordReader>, OptionalArrowSchema)> {
+    if target.in_format == OutputFormat::Parquet {
+        #[cfg(feature = "parquet")]
+        {
+            let reader = if target.input.path == "-" {
+                mocksmith_core::ParquetRecordReader::from_shared_bytes(
+                    stdin_buf.cloned().unwrap_or_default(),
+                    mocksmith_core::anonymize::DEFAULT_BATCH_SIZE,
+                )?
+            } else {
+                mocksmith_core::ParquetRecordReader::from_file(
+                    Path::new(&target.input.path),
+                    mocksmith_core::anonymize::DEFAULT_BATCH_SIZE,
+                )?
+            };
+            let schema = reader.arrow_schema().clone();
+            return Ok((Box::new(reader), Some(schema)));
+        }
+        #[cfg(not(feature = "parquet"))]
+        {
+            return Err(mocksmith_core::parquet_disabled_error());
+        }
+    }
+    let reader = if target.input.path == "-" {
+        let bytes = stdin_buf.map(|b| b[..].to_vec()).unwrap_or_default();
+        create_reader(Cursor::new(bytes), target.in_format)?
     } else {
         let file = File::open(&target.input.path).map_err(|e| {
             MocksmithError::Io(std::io::Error::new(
@@ -515,14 +631,15 @@ fn open_record_reader(
                 format!("failed to open '{}': {e}", target.input.path),
             ))
         })?;
-        create_reader(BufReader::new(file), target.in_format)
-    }
+        create_reader(BufReader::new(file), target.in_format)?
+    };
+    Ok((reader, None))
 }
 
 fn infer_auto_policy(
     targets: &[PreparedTarget],
     sample_rows: usize,
-    stdin_buf: Option<&[u8]>,
+    stdin_buf: Option<&StdinShared>,
 ) -> Result<Policy> {
     let opts = InferOptions {
         sample_rows,
@@ -531,12 +648,36 @@ fn infer_auto_policy(
     let mut stats_list: Vec<(String, DatasetStats)> = Vec::with_capacity(targets.len());
 
     for target in targets {
-        let sample_text = read_sample_text(target, sample_rows, stdin_buf)?;
+        if target.in_format == OutputFormat::Parquet {
+            #[cfg(feature = "parquet")]
+            {
+                let mut reader = if target.input.path == "-" {
+                    mocksmith_core::ParquetRecordReader::from_shared_bytes(
+                        stdin_buf.cloned().unwrap_or_default(),
+                        mocksmith_core::anonymize::DEFAULT_BATCH_SIZE,
+                    )?
+                } else {
+                    mocksmith_core::ParquetRecordReader::from_file(
+                        Path::new(&target.input.path),
+                        mocksmith_core::anonymize::DEFAULT_BATCH_SIZE,
+                    )?
+                };
+                let stats =
+                    mocksmith_core::infer_from_parquet(&mut reader, &target.input.path, &opts)?.1;
+                stats_list.push((target.input.alias.clone(), stats));
+                continue;
+            }
+            #[cfg(not(feature = "parquet"))]
+            {
+                return Err(mocksmith_core::parquet_disabled_error());
+            }
+        }
+        let sample_text = read_sample_text(target, sample_rows, stdin_buf.map(|b| &b[..]))?;
         let fmt = match target.in_format {
             OutputFormat::Csv => SchemaInputFormat::Csv,
             OutputFormat::Json => SchemaInputFormat::Json,
             OutputFormat::Jsonl => SchemaInputFormat::Jsonl,
-            OutputFormat::Sql => {
+            OutputFormat::Sql | OutputFormat::Parquet => {
                 return Err(MocksmithError::InvalidArgument(
                     "SQL format is not supported as an anonymize input".to_string(),
                 ));
@@ -627,41 +768,73 @@ fn run_dry_run(
     anonymizer: &Anonymizer,
     targets: &[PreparedTarget],
     sample_rows: usize,
-    stdin_buf: Option<&[u8]>,
+    stdin_buf: Option<&StdinShared>,
 ) -> Result<(Vec<FilePlanSummary>, u64)> {
     let mut summaries = Vec::with_capacity(targets.len());
     let mut rendered = String::new();
     let mut saw_schemaless = false;
 
     for target in targets {
-        let mut reader = open_record_reader(target, stdin_buf)?;
-        let columns: Vec<String> = if let Some(headers) = reader.headers() {
-            headers.to_vec()
-        } else {
-            saw_schemaless = true;
-            let mut seen = HashSet::new();
-            let mut cols = Vec::new();
-            let limit = sample_rows.max(1);
-            for _ in 0..limit {
-                let Some(rec) = reader.next_record()? else {
-                    break;
+        let columns: Vec<String> = if target.in_format == OutputFormat::Parquet {
+            #[cfg(feature = "parquet")]
+            {
+                let arrow_schema = if target.input.path == "-" {
+                    mocksmith_core::read_parquet_arrow_schema_from_shared_bytes(
+                        stdin_buf.cloned().unwrap_or_default(),
+                    )?
+                } else {
+                    mocksmith_core::read_parquet_arrow_schema_from_file(Path::new(
+                        &target.input.path,
+                    ))?
                 };
-                if let Some(obj) = rec.as_object() {
-                    let mut path = Vec::new();
-                    validate_sampled_object_keys(
-                        anonymizer.policy(),
+                if target.out_format == OutputFormat::Parquet {
+                    // Also validate nested Struct/List derivation upfront in dry-run
+                    let _ = mocksmith_core::derive_output_arrow_schema(
+                        &arrow_schema,
                         &target.input.alias,
-                        obj,
-                        &mut path,
+                        anonymizer.policy(),
                     )?;
-                    for k in obj.keys() {
-                        if seen.insert(k.clone()) {
-                            cols.push(k.clone());
+                }
+                arrow_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.name().clone())
+                    .collect()
+            }
+            #[cfg(not(feature = "parquet"))]
+            {
+                return Err(mocksmith_core::parquet_disabled_error());
+            }
+        } else {
+            let (mut reader, _) = open_record_reader_with_schema(target, stdin_buf)?;
+            if let Some(headers) = reader.headers() {
+                headers.to_vec()
+            } else {
+                saw_schemaless = true;
+                let mut seen = HashSet::new();
+                let mut cols = Vec::new();
+                let limit = sample_rows.max(1);
+                for _ in 0..limit {
+                    let Some(rec) = reader.next_record()? else {
+                        break;
+                    };
+                    if let Some(obj) = rec.as_object() {
+                        let mut path = Vec::new();
+                        validate_sampled_object_keys(
+                            anonymizer.policy(),
+                            &target.input.alias,
+                            obj,
+                            &mut path,
+                        )?;
+                        for k in obj.keys() {
+                            if seen.insert(k.clone()) {
+                                cols.push(k.clone());
+                            }
                         }
                     }
                 }
+                cols
             }
-            cols
         };
 
         let col_plans = anonymizer.plan_columns(&target.input.alias, &columns)?;
@@ -762,6 +935,132 @@ fn format_extension(fmt: OutputFormat) -> &'static str {
         OutputFormat::Json => "json",
         OutputFormat::Jsonl => "jsonl",
         OutputFormat::Sql => "sql",
+        OutputFormat::Parquet => "parquet",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_anonymize_writer<W: Write + Send + 'static>(
+    writer: W,
+    target: &PreparedTarget,
+    in_arrow_schema: &OptionalArrowSchema,
+    policy: &Policy,
+    csv_headers: Vec<String>,
+    max_bytes: Option<u64>,
+    parquet_options: &ParquetWriteOptions,
+    warnings: &mut Vec<String>,
+) -> Result<Box<dyn RecordWriter>> {
+    if target.out_format != OutputFormat::Parquet {
+        return create_dynamic_writer(writer, target.out_format, csv_headers, max_bytes);
+    }
+
+    #[cfg(feature = "parquet")]
+    {
+        if target.in_format == OutputFormat::Parquet {
+            let in_schema = in_arrow_schema.as_ref().ok_or_else(|| {
+                MocksmithError::Io(std::io::Error::other(
+                    "missing Arrow schema for Parquet input",
+                ))
+            })?;
+            let (out_schema, derive_warnings) =
+                mocksmith_core::derive_output_arrow_schema(in_schema, &target.input.alias, policy)?;
+            warnings.extend(derive_warnings);
+            return mocksmith_core::create_parquet_writer_from_arrow_schema(
+                writer,
+                out_schema,
+                parquet_options,
+                max_bytes,
+            );
+        }
+
+        let csv_fallback = if target.in_format == OutputFormat::Csv {
+            Some(csv_headers)
+        } else {
+            None
+        };
+        Ok(Box::new(DeferredParquetWriter {
+            sink: Some(writer),
+            inner: None,
+            buffer: Vec::with_capacity(parquet_options.batch_size.clamp(1, 1024)),
+            csv_headers: csv_fallback,
+            options: parquet_options.clone(),
+            max_bytes,
+        }))
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (
+            writer,
+            target,
+            in_arrow_schema,
+            policy,
+            csv_headers,
+            max_bytes,
+            parquet_options,
+            warnings,
+        );
+        Err(mocksmith_core::parquet_disabled_error())
+    }
+}
+
+#[cfg(feature = "parquet")]
+struct DeferredParquetWriter<W: Write + Send + 'static> {
+    sink: Option<W>,
+    inner: Option<Box<dyn RecordWriter>>,
+    buffer: Vec<Value>,
+    csv_headers: Option<Vec<String>>,
+    options: ParquetWriteOptions,
+    max_bytes: Option<u64>,
+}
+
+#[cfg(feature = "parquet")]
+impl<W: Write + Send + 'static> DeferredParquetWriter<W> {
+    fn initialize_writer(&mut self) -> Result<()> {
+        if self.inner.is_some() {
+            return Ok(());
+        }
+        let schema = mocksmith_core::infer_arrow_schema_from_records(
+            &self.buffer,
+            self.csv_headers.as_deref(),
+        )?;
+        let sink = self.sink.take().ok_or_else(|| {
+            MocksmithError::Io(std::io::Error::other(
+                "Parquet output sink already consumed",
+            ))
+        })?;
+        let mut w = mocksmith_core::create_parquet_writer_from_arrow_schema(
+            sink,
+            schema,
+            &self.options,
+            self.max_bytes,
+        )?;
+        for rec in self.buffer.drain(..) {
+            w.write_record(&rec)?;
+        }
+        self.inner = Some(w);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "parquet")]
+impl<W: Write + Send + 'static> RecordWriter for DeferredParquetWriter<W> {
+    fn write_record(&mut self, record: &Value) -> Result<()> {
+        if let Some(w) = &mut self.inner {
+            return w.write_record(record);
+        }
+        self.buffer.push(record.clone());
+        if self.buffer.len() >= self.options.batch_size.max(1) {
+            self.initialize_writer()?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<u64> {
+        self.initialize_writer()?;
+        self.inner
+            .take()
+            .expect("Parquet writer initialized")
+            .finish()
     }
 }
 

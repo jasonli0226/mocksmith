@@ -15,7 +15,12 @@ categories = ["command-line-utilities", "development-tools::testing"]
 name = "mocksmith"
 path = "src/main.rs"
 
+[features]
+default = ["parquet"]
+parquet = ["mocksmith-core/parquet", "dep:bytes"]
+
 [dependencies]
+bytes = { workspace = true, optional = true }
 clap.workspace = true
 csv.workspace = true
 mocksmith-core = { path = "../mocksmith-core" }

@@ -8,15 +8,19 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 use mocksmith_core::{
-    DistributionMode, GenerateOptions, GenerationHints, Generator, InferOptions, LoadSchemaOptions,
-    MocksmithError, MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, Profile, RecordWriter,
-    RelationalGenerateOptions, SchemaGraph, SchemaInputFormat, SeedSource, SqlDialect,
-    SqlWriterOptions, Violation, create_writer_with_sql, parsers, resolve_table_name_in_schema,
-    sniff_data_format, stream_relational, validate_record, validate_safe_output_stem,
+    DEFAULT_PARQUET_ROW_GROUP_SIZE, DistributionMode, GenerateOptions, GenerationHints, Generator,
+    InferOptions, LoadSchemaOptions, MocksmithError, MultiTableJsonWriter, MultiTableSqlWriter,
+    OutputFormat, ParquetWriteOptions, Profile, RecordWriter, RelationalGenerateOptions,
+    SchemaGraph, SchemaInputFormat, SeedSource, SqlDialect, SqlWriterOptions, Violation,
+    create_writer_with_sql, parsers, resolve_table_name_in_schema, sniff_data_format,
+    stream_relational, validate_record, validate_safe_output_stem,
 };
 
 use crate::ExitStatus;
-use crate::commands::{CliSchemaType, CliSqlDialect, create_sibling_temp, read_text_input};
+use crate::commands::{
+    CliParquetCompression, CliSchemaType, CliSqlDialect, InputSource, build_parquet_write_options,
+    create_sibling_temp, input_source_into_text, is_parquet_source, open_input_source,
+};
 use crate::report::{CommandReport, ReportFormat, ReportMetrics, ValidationSummary};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -62,6 +66,7 @@ pub enum CliOutputFormat {
     Jsonl,
     Csv,
     Sql,
+    Parquet,
 }
 
 impl From<CliOutputFormat> for OutputFormat {
@@ -71,6 +76,7 @@ impl From<CliOutputFormat> for OutputFormat {
             CliOutputFormat::Jsonl => Self::Jsonl,
             CliOutputFormat::Csv => Self::Csv,
             CliOutputFormat::Sql => Self::Sql,
+            CliOutputFormat::Parquet => Self::Parquet,
         }
     }
 }
@@ -82,6 +88,7 @@ impl CliOutputFormat {
             Self::Jsonl => "jsonl",
             Self::Csv => "csv",
             Self::Sql => "sql",
+            Self::Parquet => "parquet",
         }
     }
 }
@@ -148,6 +155,14 @@ pub struct GenerateArgs {
     #[arg(long, default_value_t = 1)]
     pub sql_batch_size: usize,
 
+    /// Parquet compression codec when --format parquet is used (default: snappy).
+    #[arg(long, value_enum, default_value_t = CliParquetCompression::Snappy)]
+    pub parquet_compression: CliParquetCompression,
+
+    /// Maximum rows per Parquet row group (1..=1048576, default: 65536).
+    #[arg(long, default_value_t = DEFAULT_PARQUET_ROW_GROUP_SIZE)]
+    pub parquet_row_group_size: usize,
+
     /// Destination file path (defaults to stdout; mutually exclusive with --out-dir).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
@@ -201,19 +216,38 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
             "--sql-batch-size must be at least 1".to_string(),
         ));
     }
+    let parquet_options =
+        build_parquet_write_options(args.parquet_compression, args.parquet_row_group_size)?;
 
     let sql_dialect: SqlDialect = args.sql_dialect.into();
-    let (content, path_opt) = read_text_input(&args.schema)?;
-    let loaded = parsers::load_schema_with_options(
-        &content,
-        args.schema_type.into(),
-        path_opt,
-        &LoadSchemaOptions {
-            infer: InferOptions::default(),
-            component: args.component.as_deref(),
-            sql_dialect,
-        },
-    )?;
+    let schema_source = open_input_source(&args.schema)?;
+    let loaded = if is_parquet_source(&schema_source, args.schema_type == CliSchemaType::Parquet)? {
+        if args.component.is_some() {
+            return Err(MocksmithError::InvalidArgument(
+                "--component is only supported for OpenAPI 3.0/3.1 schemas".to_string(),
+            ));
+        }
+        match schema_source {
+            InputSource::File(p) => {
+                parsers::load_schema_from_parquet_file(&p, &InferOptions::default())?
+            }
+            InputSource::Stdin(bytes) => {
+                parsers::load_schema_from_parquet_bytes(bytes, "stdin", &InferOptions::default())?
+            }
+        }
+    } else {
+        let (content, path_buf) = input_source_into_text(schema_source)?;
+        parsers::load_schema_with_options(
+            &content,
+            args.schema_type.into(),
+            path_buf.as_deref(),
+            &LoadSchemaOptions {
+                infer: InferOptions::default(),
+                component: args.component.as_deref(),
+                sql_dialect,
+            },
+        )?
+    };
 
     if !args.table_rows.is_empty() && loaded.resolved_format != SchemaInputFormat::Sql {
         return Err(MocksmithError::InvalidArgument(
@@ -251,6 +285,7 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
             distribution,
             output_format,
             sql_dialect,
+            &parquet_options,
         )?
     } else {
         if args.out_dir.is_some() {
@@ -275,6 +310,7 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
             distribution,
             output_format,
             sql_dialect,
+            &parquet_options,
         )?
     };
 
@@ -337,7 +373,25 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
 }
 
 fn load_distribution_hints(path: &str) -> std::result::Result<GenerationHints, MocksmithError> {
-    let (content, path_opt) = read_text_input(path)?;
+    let source = open_input_source(path)?;
+    if is_parquet_source(&source, false)? {
+        let loaded = match source {
+            InputSource::File(p) => {
+                parsers::load_schema_from_parquet_file(&p, &InferOptions::default())?
+            }
+            InputSource::Stdin(bytes) => {
+                parsers::load_schema_from_parquet_bytes(bytes, "stdin", &InferOptions::default())?
+            }
+        };
+        let stats = loaded.stats.ok_or_else(|| {
+            MocksmithError::InvalidArgument(
+                "failed to infer distribution stats from Parquet sample".to_string(),
+            )
+        })?;
+        return Ok(stats.to_generation_hints());
+    }
+    let (content, path_buf) = input_source_into_text(source)?;
+    let path_opt = path_buf.as_deref();
     let fmt = sniff_data_format(&content, path_opt);
     let label = path_opt
         .map(|p| p.display().to_string())
@@ -347,13 +401,43 @@ fn load_distribution_hints(path: &str) -> std::result::Result<GenerationHints, M
         OutputFormat::Csv => parsers::infer::infer_from_csv(&content, &label, &infer_opts)?,
         OutputFormat::Json => parsers::infer::infer_from_json(&content, &label, &infer_opts)?,
         OutputFormat::Jsonl => parsers::infer::infer_from_jsonl(&content, &label, &infer_opts)?,
-        OutputFormat::Sql => {
+        OutputFormat::Sql | OutputFormat::Parquet => {
             return Err(MocksmithError::InvalidArgument(
-                "--distribution-from requires a sample dataset (csv, json, or jsonl)".to_string(),
+                "--distribution-from requires a sample dataset (csv, json, jsonl, or parquet)"
+                    .to_string(),
             ));
         }
     };
     Ok(stats.to_generation_hints())
+}
+
+fn create_model_record_writer<W: Write + Send + 'static>(
+    writer: W,
+    format: OutputFormat,
+    model: &mocksmith_core::ModelSchema,
+    profile: Profile,
+    max_bytes: Option<u64>,
+    sql_options: &SqlWriterOptions,
+    parquet_options: &ParquetWriteOptions,
+) -> std::result::Result<Box<dyn RecordWriter>, MocksmithError> {
+    if format == OutputFormat::Parquet {
+        #[cfg(feature = "parquet")]
+        {
+            return mocksmith_core::create_parquet_writer(
+                writer,
+                model,
+                profile,
+                parquet_options,
+                max_bytes,
+            );
+        }
+        #[cfg(not(feature = "parquet"))]
+        {
+            let _ = (writer, model, profile, max_bytes, parquet_options);
+            return Err(mocksmith_core::parquet_disabled_error());
+        }
+    }
+    create_writer_with_sql(writer, format, model, profile, max_bytes, sql_options)
 }
 
 fn evaluate_distribution_hints(
@@ -413,6 +497,7 @@ fn run_single_model(
     distribution: DistributionMode,
     output_format: OutputFormat,
     sql_dialect: SqlDialect,
+    parquet_options: &ParquetWriteOptions,
 ) -> std::result::Result<GenerationOutcome, MocksmithError> {
     let root_model = schema.root()?;
     let (matched_cols, extra_warnings) = evaluate_distribution_hints(
@@ -452,23 +537,24 @@ fn run_single_model(
         batch_size: args.sql_batch_size,
     };
 
-    let (writer, temp_opt): (Box<dyn Write>, Option<(NamedTempFile, PathBuf)>) = match &args.output
-    {
-        Some(path) => {
-            let temp = create_sibling_temp(path)?;
-            let cloned = temp.as_file().try_clone()?;
-            (Box::new(BufWriter::new(cloned)), Some((temp, path.clone())))
-        }
-        None => (Box::new(BufWriter::new(std::io::stdout())), None),
-    };
+    let (writer, temp_opt): (Box<dyn Write + Send>, Option<(NamedTempFile, PathBuf)>) =
+        match &args.output {
+            Some(path) => {
+                let temp = create_sibling_temp(path)?;
+                let cloned = temp.as_file().try_clone()?;
+                (Box::new(BufWriter::new(cloned)), Some((temp, path.clone())))
+            }
+            None => (Box::new(BufWriter::new(std::io::stdout())), None),
+        };
 
-    let mut record_writer = create_writer_with_sql(
+    let mut record_writer = create_model_record_writer(
         writer,
         output_format,
         &model,
         profile,
         args.max_bytes,
         &sql_options,
+        parquet_options,
     )?;
 
     const MAX_SAMPLE_VIOLATIONS: usize = 20;
@@ -538,6 +624,7 @@ fn run_relational(
     distribution: DistributionMode,
     output_format: OutputFormat,
     sql_dialect: SqlDialect,
+    parquet_options: &ParquetWriteOptions,
 ) -> std::result::Result<GenerationOutcome, MocksmithError> {
     let mut rel_opts = RelationalGenerateOptions {
         seed_source: SeedSource::Seeded(seed),
@@ -598,7 +685,7 @@ fn run_relational(
         && !matches!(output_format, OutputFormat::Sql | OutputFormat::Json)
     {
         return Err(MocksmithError::InvalidArgument(
-            "multi-table SQL schema with --format csv or jsonl requires --out-dir <DIR> or --table <NAME> (or use --format sql/json)".to_string(),
+            "multi-table SQL schema with --format csv, jsonl, or parquet requires --out-dir <DIR> or --table <NAME> (or use --format sql/json)".to_string(),
         ));
     }
 
@@ -618,6 +705,7 @@ fn run_relational(
             profile,
             args.max_bytes,
             &sql_writer_opts,
+            parquet_options,
         )?
     } else if multi_table_emit && output_format == OutputFormat::Sql {
         stream_multi_sql(
@@ -643,7 +731,7 @@ fn run_relational(
             dialect: sql_dialect,
             batch_size: args.sql_batch_size,
         };
-        let (writer, temp_opt): (Box<dyn Write>, Option<(NamedTempFile, PathBuf)>) =
+        let (writer, temp_opt): (Box<dyn Write + Send>, Option<(NamedTempFile, PathBuf)>) =
             match &args.output {
                 Some(path) => {
                     let temp = create_sibling_temp(path)?;
@@ -652,13 +740,14 @@ fn run_relational(
                 }
                 None => (Box::new(BufWriter::new(std::io::stdout())), None),
             };
-        let mut record_writer = create_writer_with_sql(
+        let mut record_writer = create_model_record_writer(
             writer,
             output_format,
             model,
             profile,
             args.max_bytes,
             &single_sql_opts,
+            parquet_options,
         )?;
         let summary = stream_relational(schema, &rel_opts, |_table, _idx, rec| {
             record_writer.write_record(rec)
@@ -795,6 +884,7 @@ fn stream_to_out_dir(
     profile: Profile,
     max_bytes: Option<u64>,
     sql_opts: &SqlWriterOptions,
+    parquet_options: &ParquetWriteOptions,
 ) -> std::result::Result<(mocksmith_core::RelationalRunSummary, u64), MocksmithError> {
     let order = schema.topological_order()?;
     for table in &order {
@@ -820,13 +910,14 @@ fn stream_to_out_dir(
         staged.push((temp, dest));
         let mut t_sql_opts = sql_opts.clone();
         t_sql_opts.table_name = Some(table.to_string());
-        create_writer_with_sql(
+        create_model_record_writer(
             BufWriter::new(cloned),
             output_format,
             &schema.models[table],
             profile,
             remaining_bytes,
             &t_sql_opts,
+            parquet_options,
         )
     };
 
