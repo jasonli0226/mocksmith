@@ -8,11 +8,11 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 use mocksmith_core::{
-    GenerateOptions, Generator, InferOptions, LoadSchemaOptions, MocksmithError,
-    MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, Profile, RecordWriter,
+    DistributionMode, GenerateOptions, GenerationHints, Generator, InferOptions, LoadSchemaOptions,
+    MocksmithError, MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, Profile, RecordWriter,
     RelationalGenerateOptions, SchemaGraph, SchemaInputFormat, SeedSource, SqlDialect,
     SqlWriterOptions, Violation, create_writer_with_sql, parsers, resolve_table_name_in_schema,
-    stream_relational, validate_record, validate_safe_output_stem,
+    sniff_data_format, stream_relational, validate_record, validate_safe_output_stem,
 };
 
 use crate::ExitStatus;
@@ -33,6 +33,24 @@ impl From<CliProfile> for Profile {
             CliProfile::Realistic => Self::Realistic,
             CliProfile::EdgeCases => Self::EdgeCases,
             CliProfile::Minimal => Self::Minimal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliDistributionMode {
+    #[default]
+    Auto,
+    Empirical,
+    Uniform,
+}
+
+impl From<CliDistributionMode> for DistributionMode {
+    fn from(value: CliDistributionMode) -> Self {
+        match value {
+            CliDistributionMode::Auto => Self::Auto,
+            CliDistributionMode::Empirical => Self::Empirical,
+            CliDistributionMode::Uniform => Self::Uniform,
         }
     }
 }
@@ -110,6 +128,14 @@ pub struct GenerateArgs {
     #[arg(long, value_enum, default_value_t = CliProfile::Realistic)]
     pub profile: CliProfile,
 
+    /// Distribution synthesis mode for realistic generation: auto, empirical, or uniform.
+    #[arg(long, value_enum, default_value_t = CliDistributionMode::Auto)]
+    pub distribution: CliDistributionMode,
+
+    /// Optional sample dataset (CSV/JSON/JSONL or '-') from which to extract empirical distributions.
+    #[arg(long = "distribution-from")]
+    pub distribution_from: Option<String>,
+
     /// Output serialization format.
     #[arg(short, long, value_enum, default_value_t = CliOutputFormat::Jsonl)]
     pub format: CliOutputFormat,
@@ -149,11 +175,17 @@ struct GenerationOutcome {
     violation_count: usize,
     sample_violations: Vec<Violation>,
     resolved_options: serde_json::Value,
+    extra_warnings: Vec<String>,
 }
 
 pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError> {
     let start = Instant::now();
 
+    if args.schema == "-" && args.distribution_from.as_deref() == Some("-") {
+        return Err(MocksmithError::InvalidArgument(
+            "cannot read both --schema and --distribution-from from stdin ('-')".to_string(),
+        ));
+    }
     if args.output.is_some() && args.out_dir.is_some() {
         return Err(MocksmithError::InvalidArgument(
             "--output and --out-dir are mutually exclusive".to_string(),
@@ -192,17 +224,31 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     let seed_was_default = args.seed.is_none();
     let seed = args.seed.unwrap_or(42);
     let profile: Profile = args.profile.into();
+    let distribution: DistributionMode = args.distribution.into();
     let output_format: OutputFormat = args.format.into();
+
+    let external_hints = match &args.distribution_from {
+        Some(path) => Some(load_distribution_hints(path)?),
+        None => None,
+    };
 
     let outcome = if loaded.resolved_format == SchemaInputFormat::Sql
         || loaded.graph.is_multi_model()
     {
+        if external_hints.is_some() && loaded.graph.is_multi_model() && args.table.is_none() {
+            return Err(MocksmithError::InvalidArgument(
+                "--distribution-from on a multi-table SQL schema requires --table <NAME>"
+                    .to_string(),
+            ));
+        }
         run_relational(
             &args,
             &loaded.graph,
+            external_hints.as_ref(),
             seed,
             seed_was_default,
             profile,
+            distribution,
             output_format,
             sql_dialect,
         )?
@@ -217,13 +263,16 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
                 "--table on a single-model schema is only valid with --format sql".to_string(),
             ));
         }
+        let effective_hints = external_hints
+            .or_else(|| loaded.stats.as_ref().map(|s| s.to_generation_hints()));
         run_single_model(
             &args,
             &loaded.graph,
-            loaded.stats.as_ref(),
+            effective_hints.as_ref(),
             seed,
             seed_was_default,
             profile,
+            distribution,
             output_format,
             sql_dialect,
         )?
@@ -232,6 +281,7 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let mut warnings = loaded.warnings;
+    warnings.extend(outcome.extra_warnings);
     if seed_was_default {
         warnings.push("using default --seed 42; pass --seed explicitly for clarity".to_string());
     }
@@ -286,22 +336,98 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
     }
 }
 
+fn load_distribution_hints(path: &str) -> std::result::Result<GenerationHints, MocksmithError> {
+    let (content, path_opt) = read_text_input(path)?;
+    let fmt = sniff_data_format(&content, path_opt);
+    let label = path_opt
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "stdin".to_string());
+    let infer_opts = InferOptions::default();
+    let (_graph, stats) = match fmt {
+        OutputFormat::Csv => parsers::infer::infer_from_csv(&content, &label, &infer_opts)?,
+        OutputFormat::Json => parsers::infer::infer_from_json(&content, &label, &infer_opts)?,
+        OutputFormat::Jsonl => parsers::infer::infer_from_jsonl(&content, &label, &infer_opts)?,
+        OutputFormat::Sql => {
+            return Err(MocksmithError::InvalidArgument(
+                "--distribution-from requires a sample dataset (csv, json, or jsonl)".to_string(),
+            ));
+        }
+    };
+    Ok(stats.to_generation_hints())
+}
+
+fn evaluate_distribution_hints(
+    model: &mocksmith_core::ModelSchema,
+    hints: Option<&GenerationHints>,
+    distribution: DistributionMode,
+    has_external_source: bool,
+) -> std::result::Result<(usize, Vec<String>), MocksmithError> {
+    let mut warnings = Vec::new();
+    if distribution == DistributionMode::Uniform {
+        return Ok((0, warnings));
+    }
+    let Some(h) = hints else {
+        if distribution == DistributionMode::Empirical {
+            return Err(MocksmithError::InvalidArgument(
+                "--distribution empirical requires a sample --schema or --distribution-from <PATH>"
+                    .to_string(),
+            ));
+        }
+        return Ok((0, warnings));
+    };
+
+    let matched = h.matched_columns_for(model);
+    if matched == 0 {
+        if distribution == DistributionMode::Empirical {
+            return Err(MocksmithError::InvalidArgument(
+                "--distribution empirical found zero matching non-PII empirical hints for target schema columns"
+                    .to_string(),
+            ));
+        }
+        if has_external_source {
+            warnings.push(
+                "--distribution-from matched zero target schema columns; falling back to uniform sampling"
+                    .to_string(),
+            );
+        }
+    } else if distribution == DistributionMode::Empirical {
+        let unmatched = h.unmatched_columns_for(model);
+        if !unmatched.is_empty() {
+            warnings.push(format!(
+                "no empirical hints for column(s) [{}]; falling back to uniform sampling for those columns",
+                unmatched.join(", ")
+            ));
+        }
+    }
+    Ok((matched, warnings))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_single_model(
     args: &GenerateArgs,
     schema: &SchemaGraph,
-    inferred_stats: Option<&mocksmith_core::DatasetStats>,
+    hints_opt: Option<&GenerationHints>,
     seed: u64,
     seed_was_default: bool,
     profile: Profile,
+    distribution: DistributionMode,
     output_format: OutputFormat,
     sql_dialect: SqlDialect,
 ) -> std::result::Result<GenerationOutcome, MocksmithError> {
+    let root_model = schema.root()?;
+    let (matched_cols, extra_warnings) = evaluate_distribution_hints(
+        root_model,
+        hints_opt,
+        distribution,
+        args.distribution_from.is_some(),
+    )?;
+
     let mut options = GenerateOptions::default()
         .seed_source(SeedSource::Seeded(seed))
-        .profile(profile);
-    if let Some(stats) = inferred_stats {
-        options = options.hints(stats.to_generation_hints());
+        .profile(profile)
+        .distribution(distribution);
+    if let Some(hints) = hints_opt {
+        options = options.hints(hints.clone());
     }
 
     let mut generator = Generator::new(schema.clone(), options)?;
@@ -372,10 +498,14 @@ fn run_single_model(
         "seed": seed,
         "seed_was_default": seed_was_default,
         "profile": profile,
+        "distribution": distribution,
         "rows_requested": rows_to_emit,
         "format": output_format,
     });
     if let Some(map) = resolved.as_object_mut() {
+        if matched_cols > 0 || args.distribution_from.is_some() {
+            map.insert("distribution_columns_matched".to_string(), json!(matched_cols));
+        }
         if let Some(comp) = &args.component {
             map.insert("component".to_string(), json!(comp));
         }
@@ -390,6 +520,7 @@ fn run_single_model(
         violation_count,
         sample_violations,
         resolved_options: resolved,
+        extra_warnings,
     })
 }
 
@@ -397,9 +528,11 @@ fn run_single_model(
 fn run_relational(
     args: &GenerateArgs,
     schema: &SchemaGraph,
+    external_hints: Option<&GenerationHints>,
     seed: u64,
     seed_was_default: bool,
     profile: Profile,
+    distribution: DistributionMode,
     output_format: OutputFormat,
     sql_dialect: SqlDialect,
 ) -> std::result::Result<GenerationOutcome, MocksmithError> {
@@ -410,7 +543,30 @@ fn run_relational(
         max_total_rows: args.max_rows,
         target_table: args.table.clone(),
         validate: args.validate,
+        distribution,
         ..Default::default()
+    };
+
+    let (matched_cols, extra_warnings) = if external_hints.is_some()
+        || distribution == DistributionMode::Empirical
+    {
+        let target_name = match &args.table {
+            Some(t) => resolve_table_name_in_schema(schema, t)?,
+            None => schema.root_model.clone(),
+        };
+        let model = &schema.models[&target_name];
+        let (matched, warns) = evaluate_distribution_hints(
+            model,
+            external_hints,
+            distribution,
+            args.distribution_from.is_some(),
+        )?;
+        if let Some(h) = external_hints {
+            rel_opts.set_table_hints(target_name, h.clone());
+        }
+        (matched, warns)
+    } else {
+        (0, Vec::new())
     };
 
     let mut seen_override_tables: HashSet<String> = HashSet::new();
@@ -517,10 +673,14 @@ fn run_relational(
         "seed": seed,
         "seed_was_default": seed_was_default,
         "profile": profile,
+        "distribution": distribution,
         "format": output_format,
         "tables": summary.emitted_order,
     });
     if let Some(map) = resolved.as_object_mut() {
+        if matched_cols > 0 || args.distribution_from.is_some() {
+            map.insert("distribution_columns_matched".to_string(), json!(matched_cols));
+        }
         map.insert("sql_dialect".to_string(), json!(sql_dialect));
     }
 
@@ -530,6 +690,7 @@ fn run_relational(
         violation_count: summary.violation_count,
         sample_violations: summary.sample_violations,
         resolved_options: resolved,
+        extra_warnings,
     })
 }
 
