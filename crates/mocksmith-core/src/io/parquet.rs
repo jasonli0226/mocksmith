@@ -121,6 +121,12 @@ mod enabled {
                     format!("failed to open Parquet file '{}': {e}", path.display()),
                 ))
             })?;
+            Self::from_std_file(file, batch_size)
+        }
+
+        /// Open an already-opened [`std::fs::File`] handle as a streaming Parquet reader
+        /// (enabling callers with `O_NOFOLLOW` / sandboxed handles to avoid path re-open TOCTOU).
+        pub fn from_std_file(file: File, batch_size: usize) -> Result<Self> {
             let builder = ParquetRecordBatchReaderBuilder::try_new(file)
                 .map_err(|e| map_parquet_read_err(&e, 0))?;
             Self::from_builder(builder, batch_size)

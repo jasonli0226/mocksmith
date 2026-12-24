@@ -303,6 +303,34 @@ pub fn load_schema_from_parquet_file(
     }
 }
 
+/// Infer a [`LoadedSchema`] directly from an already-opened Parquet [`std::fs::File`] handle.
+pub fn load_schema_from_parquet_std_file(
+    file: std::fs::File,
+    path_label: &str,
+    infer_options: &infer::InferOptions,
+) -> Result<LoadedSchema> {
+    #[cfg(feature = "parquet")]
+    {
+        let mut reader = crate::io::parquet::ParquetRecordReader::from_std_file(
+            file,
+            crate::anonymize::DEFAULT_BATCH_SIZE,
+        )?;
+        let (graph, stats) =
+            crate::io::parquet::infer_from_parquet(&mut reader, path_label, infer_options)?;
+        Ok(LoadedSchema {
+            graph,
+            stats: Some(stats),
+            resolved_format: SchemaInputFormat::Parquet,
+            warnings: Vec::new(),
+        })
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (file, path_label, infer_options);
+        Err(crate::io::parquet_disabled_error())
+    }
+}
+
 /// Infer a [`LoadedSchema`] directly from in-memory Parquet bytes (e.g. `stdin`).
 pub fn load_schema_from_parquet_bytes(
     bytes: Vec<u8>,

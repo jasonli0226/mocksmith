@@ -871,6 +871,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mocksmith-mcp"
+version = "0.4.0"
+dependencies = [
+ "clap",
+ "indexmap",
+ "libc",
+ "mocksmith-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "num"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

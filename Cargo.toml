@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/mocksmith-core",
     "crates/mocksmith-cli",
+    "crates/mocksmith-mcp",
 ]
 exclude = [
     "bindings/python",
@@ -29,6 +30,7 @@ csv = "1"
 hmac = "0.12"
 indexmap = { version = "2", features = ["serde"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+libc = "0.2"
 parquet = { version = "54", default-features = false, features = ["arrow", "snap", "zstd", "flate2"] }
 rand = { version = "0.9", default-features = false, features = ["small_rng", "std"] }
 rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
