@@ -411,7 +411,36 @@ fn open_regular_nofollow(candidate: &Path, raw_path: &Path) -> Result<File, Stri
         })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_regular_nofollow(candidate: &Path, raw_path: &Path) -> Result<File, String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    // Win32 FILE_FLAG_OPEN_REPARSE_POINT opens the link itself rather than following it,
+    // and inspecting file_attributes() on the opened handle avoids check-then-open TOCTOU.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(candidate)
+        .map_err(|e| format!("failed to open '{}': {e}", raw_path.display()))?;
+    let meta = file.metadata().map_err(|e| {
+        format!(
+            "failed to inspect opened file '{}': {e}",
+            raw_path.display()
+        )
+    })?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.file_type().is_symlink() {
+        return Err(format!(
+            "read access denied for '{}': symlinks/reparse points are not permitted in allowlisted reads",
+            raw_path.display()
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_regular_nofollow(candidate: &Path, raw_path: &Path) -> Result<File, String> {
     let meta = std::fs::symlink_metadata(candidate)
         .map_err(|e| format!("failed to inspect '{}': {e}", raw_path.display()))?;
