@@ -84,6 +84,32 @@ mocksmith anonymize \
 
 ---
 
-## Agent Skill & Future Targets
-* **Official Agent Skill (`skills/mocksmith/`):** Ready-to-install `SKILL.md` (<100 lines) with progressive-disclosure `REFERENCE.md` and `EXAMPLES.md` teaching coding and data agents when and how to invoke `mocksmith`.
-* **Optional MCP Server (`mocksmith-mcp`, planned):** Expose `inspect_dataset`, `generate_fixtures`, and `validate_dataset` as native MCP tools with strict path allowlists.
+## Agent Skill & Stdio MCP Server
+
+### Official Agent Skill (`skills/mocksmith/`)
+Ready-to-install `SKILL.md` (<100 lines) with progressive-disclosure `REFERENCE.md` and `EXAMPLES.md` teaching coding and data agents when and how to invoke `mocksmith`.
+
+### Stdio MCP Server (`mocksmith-mcp`)
+`crates/mocksmith-mcp` provides a lean, synchronous newline-delimited JSON-RPC 2.0 Model Context Protocol (MCP) server on `stdin`/`stdout` (diagnostics strictly on `stderr`):
+
+```bash
+mocksmith-mcp \
+  --allow-dir ./schemas \
+  --allow-dir ./samples \
+  --allow-write-dir ./tests/fixtures \
+  --max-rows 10000 \
+  --max-inline-bytes 262144
+```
+
+**Fail-Closed Security Defaults:**
+- `--allow-dir <DIR>` (repeatable): defaults to **empty** (all filesystem reads denied; only inline content works). Reads use canonical parent verification + Unix `O_NOFOLLOW` open-handle checks to prevent symlink/TOCTOU escapes.
+- `--allow-write-dir <DIR>` (repeatable): defaults to **empty** (read-only mode; all file writes denied). Writes stage into sibling temp files inside the verified directory and persist atomically.
+- `--max-rows <N>`: default `10_000`, hard ceiling `100_000` (out-of-range values exit `2` at startup).
+- `--max-inline-bytes <N>`: default `262_144` (256 KiB), hard ceiling `4_194_304` (4 MiB; out-of-range values exit `2` at startup).
+- **Zero secrets in LLM context:** `mocksmith-mcp` intentionally omits salted anonymization so secret salts never pass through tool arguments or model transcripts.
+
+**Exposed MCP Tools:**
+1. `inspect_dataset`: privacy-hygienic profiling & PII detection for allowlisted CSV/JSON/JSONL/Parquet files or inline text (`show_top_values` is permanently disabled).
+2. `emit_policy`: generates a fail-closed starter `policy.toml` (zero raw dataset values) ready for human review and offline `mocksmith anonymize` execution.
+3. `generate_fixtures`: deterministic, schema-validated (`validate: true` by default) fixture generation for JSON Schema, OpenAPI, SQL DDL, or sample files (including `distribution` / `distribution_from_path`, multi-table `out_dir`, and Parquet writes to `--allow-write-dir`).
+4. `validate_dataset`: validates CSV, JSON, JSONL, or Parquet datasets against JSON Schema or OpenAPI with privacy-scrubbed violation reports.

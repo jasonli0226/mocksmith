@@ -117,3 +117,15 @@ Both bindings wrap `mocksmith-core` directly with strict JSON conversion (reject
 | Validate records | `validate(schema, records_or_str, *, schema_type="auto", component=None, data_format="auto", max_errors=100)` | `validate(schema, recordsOrStr, { schemaType, component, dataFormat, maxErrors })` |
 | Stateful anonymizer | `Anonymizer(policy_toml, *, salt=..., allow_weak_salt=False, verify_unique=False, jobs=None)` | `new Anonymizer(policyToml, { salt, allowWeakSalt, verifyUnique, jobs })` |
 | One-shot anonymizer | `anonymize_records(records, ...)` / `anonymize_text(content, ...)` | `anonymizeRecords(records, ...)` / `anonymizeText(content, ...)` |
+
+---
+
+## Stdio MCP Server (`mocksmith-mcp`) & WASM (`bindings/wasm`)
+
+- **MCP startup flags (fail-closed defaults):**
+  - `--allow-dir <DIR>` (repeatable, default empty = no file reads)
+  - `--allow-write-dir <DIR>` (repeatable, default empty = no file writes)
+  - `--max-rows <N>` (default `10_000`, ceiling `100_000`; invalid fails fast with exit `2`)
+  - `--max-inline-bytes <N>` (default `262_144`, ceiling `4_194_304`; invalid fails fast with exit `2`)
+- **MCP tools:** `inspect_dataset`, `emit_policy`, `generate_fixtures`, `validate_dataset` (never accepts secret salts; `show_top_values` is always disabled).
+- **WASM (`bindings/wasm`):** compiles `mocksmith-core --no-default-features` for `wasm32-unknown-unknown`, exporting pure in-memory `version`, `generate`, `generateRelational`, `generateSql`, `inspect`, `emitPolicy`, `validate`, and `WasmAnonymizer`.

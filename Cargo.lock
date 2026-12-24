@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "mocksmith-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytes",
  "clap",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "mocksmith-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aes",
  "arrow-array",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "mocksmith-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "indexmap",

@@ -57,5 +57,5 @@ mocksmith inspect data/customers.csv --json
 
 ## References
 
-- Complete CLI flags, `policy.toml` syntax, and Python/Node bindings: [REFERENCE.md](REFERENCE.md)
+- Complete CLI flags, `policy.toml` syntax, `mocksmith-mcp` stdio server, and Python/Node/WASM bindings: [REFERENCE.md](REFERENCE.md)
 - Copy-paste end-to-end recipes: [EXAMPLES.md](EXAMPLES.md)

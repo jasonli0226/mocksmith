@@ -1,6 +1,6 @@
 # Architecture & Design
 
-`mocksmith` is designed as a **standalone, pure-Rust data engine** (`mocksmith-core`) wrapped by a fast CLI (`mocksmith-cli`) and native Python (`PyO3`) and Node.js (`NAPI-RS`) bindings.
+`mocksmith` is designed as a **standalone, pure-Rust data engine** (`mocksmith-core`) wrapped by a fast CLI (`mocksmith-cli`), a stdio MCP server (`mocksmith-mcp`), and native Python (`PyO3`), Node.js (`NAPI-RS`), and WebAssembly (`wasm-bindgen`) bindings.
 
 ---
 
@@ -188,21 +188,22 @@ Sampling from a finite dictionary (e.g., 500 first names × 500 last names) via 
 mocksmith/
 ├── Cargo.toml                  # Workspace root (edition = "2024", resolver = "3")
 ├── crates/
-│   ├── mocksmith-core/
+│   ├── mocksmith-core/         # Features: default = ["parallel"], parallel, parquet
 │   │   ├── error.rs            # Typed MocksmithError (scrubbed messages)
 │   │   ├── ir.rs               # Structural SchemaGraph, ModelSchema, FieldSchema, Relation, Constraints
-│   │   ├── stats.rs            # DatasetStats & ColumnStats (separate from IR)
+│   │   ├── stats.rs            # DatasetStats, NumericQuantiles, EmpiricalCdf, GenerationHints
 │   │   ├── semantic.rs         # Column-name & value-pattern semantic/PII heuristics
 │   │   ├── parsers/            # json_schema, openapi, sql_ddl, infer
 │   │   ├── generator/          # SeedSource, data, realistic, edge_cases, relational
-│   │   ├── anonymize/          # policy, crypto (Salt, CollisionGuard), transforms, Rayon stream
+│   │   ├── anonymize/          # policy, crypto (Salt, CollisionGuard), ff1 (NIST FF1-AES256), transforms
 │   │   ├── validate.rs         # Structural & constraint validator
-│   │   └── io/                 # json, jsonl, csv, sql, reader
-│   └── mocksmith-cli/
-│       └── ...                 # clap v4 CLI, stdin/stdout streaming, versioned JSON reports
+│   │   └── io/                 # json, jsonl, csv, sql, parquet (#[cfg(feature = "parquet")]), reader
+│   ├── mocksmith-cli/          # clap v4 CLI (default: parquet), stdin/stdout streaming, versioned JSON reports
+│   └── mocksmith-mcp/          # Synchronous stdio JSON-RPC 2.0 MCP server with O_NOFOLLOW path allowlists
 ├── bindings/
 │   ├── python/                 # PyO3 + maturin (abi3-py39) native package + .pyi stubs
-│   └── node/                   # NAPI-RS native addon + auto-generated index.d.ts
+│   ├── node/                   # NAPI-RS native addon + auto-generated index.d.ts
+│   └── wasm/                   # wasm-bindgen pure-compute package (mocksmith-core --no-default-features)
 └── skills/
     └── mocksmith/              # Official Agent Skill (SKILL.md, REFERENCE.md, EXAMPLES.md)
 ```
