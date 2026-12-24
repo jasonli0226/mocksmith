@@ -4,17 +4,17 @@ pub mod parquet;
 pub mod reader;
 pub mod sql;
 
-pub use parquet::{
-    DEFAULT_PARQUET_ROW_GROUP_SIZE, MAX_PARQUET_ROW_GROUP_SIZE, MAX_STDIN_PARQUET_BYTES,
-    ParquetCompression, ParquetWriteOptions, parquet_disabled_error,
-};
 #[cfg(feature = "parquet")]
 pub use parquet::{
-    ParquetRecordReader, ParquetRecordWriter, create_parquet_writer,
+    ArrowSchemaRef, ParquetRecordReader, ParquetRecordWriter, create_parquet_writer,
     create_parquet_writer_from_arrow_schema, derive_output_arrow_schema,
     infer_arrow_schema_from_records, infer_from_parquet, model_to_arrow_schema,
     read_parquet_arrow_schema_from_bytes, read_parquet_arrow_schema_from_file,
-    validate_parquet_write_options,
+    read_parquet_arrow_schema_from_shared_bytes, validate_parquet_write_options,
+};
+pub use parquet::{
+    DEFAULT_PARQUET_ROW_GROUP_SIZE, MAX_PARQUET_ROW_GROUP_SIZE, MAX_STDIN_PARQUET_BYTES,
+    ParquetCompression, ParquetWriteOptions, parquet_disabled_error,
 };
 pub use reader::{
     RecordReader, create_reader, is_parquet_magic, sniff_data_format, sniff_data_format_bytes,

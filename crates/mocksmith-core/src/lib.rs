@@ -23,20 +23,20 @@ pub use generator::relational::{
     resolve_table_name_in_schema, stream_relational,
 };
 pub use generator::{DistributionMode, GenerateOptions, Generator, Profile, SeedSource};
+#[cfg(feature = "parquet")]
+pub use io::{
+    ArrowSchemaRef, ParquetRecordReader, ParquetRecordWriter, create_parquet_writer,
+    create_parquet_writer_from_arrow_schema, derive_output_arrow_schema,
+    infer_arrow_schema_from_records, infer_from_parquet, model_to_arrow_schema,
+    read_parquet_arrow_schema_from_bytes, read_parquet_arrow_schema_from_file,
+    read_parquet_arrow_schema_from_shared_bytes, validate_parquet_write_options,
+};
 pub use io::{
     DEFAULT_PARQUET_ROW_GROUP_SIZE, MAX_PARQUET_ROW_GROUP_SIZE, MAX_STDIN_PARQUET_BYTES,
     MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, ParquetCompression,
     ParquetWriteOptions, RecordReader, RecordWriter, SqlInsertWriter, SqlWriterOptions,
     create_dynamic_writer, create_reader, create_writer, create_writer_with_sql, is_parquet_magic,
     parquet_disabled_error, sniff_data_format, sniff_data_format_bytes, validate_safe_output_stem,
-};
-#[cfg(feature = "parquet")]
-pub use io::{
-    ParquetRecordReader, ParquetRecordWriter, create_parquet_writer,
-    create_parquet_writer_from_arrow_schema, derive_output_arrow_schema,
-    infer_arrow_schema_from_records, infer_from_parquet, model_to_arrow_schema,
-    read_parquet_arrow_schema_from_bytes, read_parquet_arrow_schema_from_file,
-    validate_parquet_write_options,
 };
 pub use ir::{
     CompiledPattern, Constraints, FieldSchema, FieldType, ModelSchema, PiiClass, Relation,

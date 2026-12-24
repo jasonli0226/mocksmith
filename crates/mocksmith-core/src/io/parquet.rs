@@ -133,7 +133,17 @@ mod enabled {
                     "stdin Parquet input exceeds {MAX_STDIN_PARQUET_BYTES} byte limit; pass a file path instead for O(batch) streaming"
                 )));
             }
-            let builder = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(raw))
+            Self::from_shared_bytes(Bytes::from(raw), batch_size)
+        }
+
+        /// Zero-copy constructor over a shared [`bytes::Bytes`] buffer (O(1) clone).
+        pub fn from_shared_bytes(raw: Bytes, batch_size: usize) -> Result<Self> {
+            if raw.len() > MAX_STDIN_PARQUET_BYTES {
+                return Err(MocksmithError::InvalidArgument(format!(
+                    "stdin Parquet input exceeds {MAX_STDIN_PARQUET_BYTES} byte limit; pass a file path instead for O(batch) streaming"
+                )));
+            }
+            let builder = ParquetRecordBatchReaderBuilder::try_new(raw)
                 .map_err(|e| map_parquet_read_err(&e, 0))?;
             Self::from_builder(builder, batch_size)
         }
@@ -234,7 +244,17 @@ mod enabled {
                 "stdin Parquet input exceeds {MAX_STDIN_PARQUET_BYTES} byte limit; pass a file path instead"
             )));
         }
-        let builder = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(raw))
+        read_parquet_arrow_schema_from_shared_bytes(Bytes::from(raw))
+    }
+
+    /// Zero-copy footer Arrow schema reader over [`bytes::Bytes`].
+    pub fn read_parquet_arrow_schema_from_shared_bytes(raw: Bytes) -> Result<SchemaRef> {
+        if raw.len() > MAX_STDIN_PARQUET_BYTES {
+            return Err(MocksmithError::InvalidArgument(format!(
+                "stdin Parquet input exceeds {MAX_STDIN_PARQUET_BYTES} byte limit; pass a file path instead"
+            )));
+        }
+        let builder = ParquetRecordBatchReaderBuilder::try_new(raw)
             .map_err(|e| map_parquet_read_err(&e, 0))?;
         let schema = builder.schema().clone();
         validate_supported_arrow_schema(&schema)?;
@@ -247,6 +267,7 @@ mod enabled {
         writer: ArrowWriter<LimitedWriter<W>>,
         batch_buf: Vec<Value>,
         batch_size: usize,
+        rows_flushed: usize,
     }
 
     impl<W: Write + Send + 'static> ParquetRecordWriter<W> {
@@ -268,12 +289,13 @@ mod enabled {
                 .build();
             let limited = LimitedWriter::new(writer, max_bytes);
             let arrow_writer = ArrowWriter::try_new(limited, schema.clone(), Some(props))
-                .map_err(|e| map_parquet_write_err(e))?;
+                .map_err(map_parquet_write_err)?;
             Ok(Self {
                 schema,
                 writer: arrow_writer,
                 batch_buf: Vec::with_capacity(options.batch_size.clamp(1, 1024)),
                 batch_size: options.batch_size.max(1),
+                rows_flushed: 0,
             })
         }
 
@@ -281,8 +303,9 @@ mod enabled {
             if self.batch_buf.is_empty() {
                 return Ok(());
             }
-            let batch = build_record_batch(&self.schema, &self.batch_buf)?;
+            let batch = build_record_batch(&self.schema, &self.batch_buf, self.rows_flushed)?;
             self.writer.write(&batch).map_err(map_parquet_write_err)?;
+            self.rows_flushed += self.batch_buf.len();
             self.batch_buf.clear();
             Ok(())
         }
@@ -487,7 +510,13 @@ mod enabled {
         let out_nullable = field.is_nullable() || preserve_nulls;
         let (mut out_dt, on_parse_err) = match &rule {
             ResolvedRule::Drop => return Ok(None),
-            ResolvedRule::Keep => (normalize_writable_arrow_type(field.data_type()), None),
+            ResolvedRule::Keep => (
+                normalize_lossless_keep_arrow_type(
+                    field.data_type(),
+                    &format!("{alias}.{field_path}"),
+                )?,
+                None,
+            ),
             ResolvedRule::Redact { .. }
             | ResolvedRule::Mask { .. }
             | ResolvedRule::ScrubText { .. } => (DataType::Utf8, None),
@@ -564,39 +593,48 @@ mod enabled {
         Ok(Some(Field::new(field.name(), out_dt, final_nullable)))
     }
 
-    fn normalize_writable_arrow_type(dt: &DataType) -> DataType {
+    /// Validate that an Arrow column under `strategy = "keep"` can round-trip losslessly
+    /// through JSON records. Binary, Decimal128/256, Float16, and Time32/64 fail closed
+    /// rather than silently degrading into UTF-8 or IEEE-754 floats.
+    fn normalize_lossless_keep_arrow_type(dt: &DataType, full_col: &str) -> Result<DataType> {
         match dt {
-            DataType::Dictionary(_, value_type) => normalize_writable_arrow_type(value_type),
-            DataType::Date64 => DataType::Date32,
-            DataType::Decimal128(_, _) | DataType::Decimal256(_, _) | DataType::Float16 => {
-                DataType::Float64
+            DataType::Dictionary(_, value_type) => {
+                normalize_lossless_keep_arrow_type(value_type, full_col)
             }
-            DataType::Utf8View
-            | DataType::Binary
+            DataType::Date64 => Ok(DataType::Date32),
+            DataType::Utf8View => Ok(DataType::Utf8),
+            DataType::Binary
             | DataType::LargeBinary
             | DataType::FixedSizeBinary(_)
+            | DataType::Decimal128(_, _)
+            | DataType::Decimal256(_, _)
+            | DataType::Float16
             | DataType::Time32(_)
-            | DataType::Time64(_) => DataType::Utf8,
+            | DataType::Time64(_) => Err(MocksmithError::Anonymize {
+                record_index: 0,
+                column: full_col.to_string(),
+                message: format!(
+                    "strategy 'keep' on Parquet column '{full_col}' cannot preserve Arrow type {dt:?} losslessly; use 'drop', 'redact', or a non-Parquet output format"
+                ),
+            }),
             DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
-                DataType::List(Arc::new(Field::new(
+                let inner = normalize_lossless_keep_arrow_type(f.data_type(), full_col)?;
+                Ok(DataType::List(Arc::new(Field::new(
                     f.name(),
-                    normalize_writable_arrow_type(f.data_type()),
+                    inner,
                     f.is_nullable(),
-                )))
+                ))))
             }
-            DataType::Struct(fields) => DataType::Struct(Fields::from(
-                fields
-                    .iter()
-                    .map(|f| {
-                        Field::new(
-                            f.name(),
-                            normalize_writable_arrow_type(f.data_type()),
-                            f.is_nullable(),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )),
-            other => other.clone(),
+            DataType::Struct(fields) => {
+                let mut mapped = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let sub_col = format!("{full_col}.{}", f.name());
+                    let sub_dt = normalize_lossless_keep_arrow_type(f.data_type(), &sub_col)?;
+                    mapped.push(Field::new(f.name(), sub_dt, f.is_nullable()));
+                }
+                Ok(DataType::Struct(Fields::from(mapped)))
+            }
+            other => Ok(other.clone()),
         }
     }
 
@@ -1215,14 +1253,18 @@ mod enabled {
         }
     }
 
-    fn build_record_batch(schema: &SchemaRef, rows: &[Value]) -> Result<RecordBatch> {
+    fn build_record_batch(
+        schema: &SchemaRef,
+        rows: &[Value],
+        batch_offset: usize,
+    ) -> Result<RecordBatch> {
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(schema.fields().len());
         for field in schema.fields() {
             let vals: Vec<Option<&Value>> = rows
                 .iter()
                 .map(|r| r.as_object().and_then(|m| m.get(field.name())))
                 .collect();
-            let col_arr = build_arrow_array(field, &vals)?;
+            let col_arr = build_arrow_array(field, &vals, batch_offset)?;
             columns.push(col_arr);
         }
         RecordBatch::try_new(schema.clone(), columns).map_err(|e| {
@@ -1232,9 +1274,25 @@ mod enabled {
         })
     }
 
-    fn build_arrow_array(field: &Field, values: &[Option<&Value>]) -> Result<ArrayRef> {
+    fn build_arrow_array(
+        field: &Field,
+        values: &[Option<&Value>],
+        batch_offset: usize,
+    ) -> Result<ArrayRef> {
         let col = field.name();
         let len = values.len();
+        if !field.is_nullable() && !matches!(field.data_type(), DataType::Null) {
+            for (i, &v) in values.iter().enumerate() {
+                if matches!(v, None | Some(Value::Null)) {
+                    return Err(MocksmithError::DataParse {
+                        record_index: batch_offset + i,
+                        message: format!(
+                            "null or missing value for non-nullable Parquet column '{col}'"
+                        ),
+                    });
+                }
+            }
+        }
         match field.data_type() {
             DataType::Null => {
                 let mut b = NullBuilder::new();
@@ -1370,8 +1428,10 @@ mod enabled {
                 Ok(Arc::new(b.finish()))
             }
             DataType::Timestamp(unit, tz) => build_timestamp_array(values, *unit, tz.clone(), col),
-            DataType::List(item_field) => build_list_array(item_field, values, col),
-            DataType::Struct(sub_fields) => build_struct_array(sub_fields, values, col),
+            DataType::List(item_field) => build_list_array(item_field, values, col, batch_offset),
+            DataType::Struct(sub_fields) => {
+                build_struct_array(sub_fields, values, col, batch_offset)
+            }
             other => Err(MocksmithError::DataParse {
                 record_index: 0,
                 message: format!(
@@ -1539,6 +1599,7 @@ mod enabled {
         item_field: &Arc<Field>,
         values: &[Option<&Value>],
         col: &str,
+        batch_offset: usize,
     ) -> Result<ArrayRef> {
         let mut flat_items: Vec<Option<&Value>> = Vec::new();
         let mut offsets: Vec<i32> = Vec::with_capacity(values.len() + 1);
@@ -1558,27 +1619,27 @@ mod enabled {
                     }
                     let next =
                         i32::try_from(flat_items.len()).map_err(|_| MocksmithError::DataParse {
-                            record_index: 0,
+                            record_index: batch_offset,
                             message: format!("list offset overflow in Parquet column '{col}'"),
                         })?;
                     offsets.push(next);
                 }
                 _ => {
                     return Err(MocksmithError::DataParse {
-                        record_index: 0,
+                        record_index: batch_offset,
                         message: format!("expected JSON array for Parquet List column '{col}'"),
                     });
                 }
             }
         }
 
-        let child_array = build_arrow_array(item_field, &flat_items)?;
+        let child_array = build_arrow_array(item_field, &flat_items, batch_offset)?;
 
         let offset_buf = arrow_buffer::OffsetBuffer::new(offsets.into());
         let list_arr =
             ListArray::try_new(item_field.clone(), offset_buf, child_array, nulls.finish())
                 .map_err(|e| MocksmithError::DataParse {
-                    record_index: 0,
+                    record_index: batch_offset,
                     message: format!("failed to build Arrow List array for column '{col}': {e}"),
                 })?;
         Ok(Arc::new(list_arr))
@@ -1588,6 +1649,7 @@ mod enabled {
         sub_fields: &Fields,
         values: &[Option<&Value>],
         col: &str,
+        batch_offset: usize,
     ) -> Result<ArrayRef> {
         let mut nulls = arrow_array::builder::NullBufferBuilder::new(values.len());
         let mut child_vals: Vec<Vec<Option<&Value>>> =
@@ -1609,7 +1671,7 @@ mod enabled {
                 }
                 _ => {
                     return Err(MocksmithError::DataParse {
-                        record_index: 0,
+                        record_index: batch_offset,
                         message: format!("expected JSON object for Parquet Struct column '{col}'"),
                     });
                 }
@@ -1618,12 +1680,12 @@ mod enabled {
 
         let mut child_arrays = Vec::with_capacity(sub_fields.len());
         for (idx, sf) in sub_fields.iter().enumerate() {
-            child_arrays.push(build_arrow_array(sf, &child_vals[idx])?);
+            child_arrays.push(build_arrow_array(sf, &child_vals[idx], batch_offset)?);
         }
 
         let struct_arr = StructArray::try_new(sub_fields.clone(), child_arrays, nulls.finish())
             .map_err(|e| MocksmithError::DataParse {
-                record_index: 0,
+                record_index: batch_offset,
                 message: format!("failed to build Arrow Struct array for column '{col}': {e}"),
             })?;
         Ok(Arc::new(struct_arr))
@@ -1759,12 +1821,15 @@ mod enabled {
 }
 
 #[cfg(feature = "parquet")]
+pub type ArrowSchemaRef = arrow_schema::SchemaRef;
+
+#[cfg(feature = "parquet")]
 pub use enabled::{
     ParquetRecordReader, ParquetRecordWriter, create_parquet_writer,
     create_parquet_writer_from_arrow_schema, derive_output_arrow_schema,
     infer_arrow_schema_from_records, infer_from_parquet, model_to_arrow_schema,
     read_parquet_arrow_schema_from_bytes, read_parquet_arrow_schema_from_file,
-    validate_parquet_write_options,
+    read_parquet_arrow_schema_from_shared_bytes, validate_parquet_write_options,
 };
 
 #[cfg(all(test, not(feature = "parquet")))]
@@ -2046,5 +2111,80 @@ strategy = "keep"
             }
         ));
         assert!(err.to_string().contains("non-finite"));
+    }
+
+    #[test]
+    fn parquet_keep_fails_closed_on_lossy_binary_and_decimal_columns() {
+        let bin_schema = Arc::new(Schema::new(vec![
+            Field::new("raw_bin", DataType::Binary, false),
+            Field::new("price", DataType::Decimal128(38, 6), false),
+        ]));
+        let keep_bin = Policy::from_toml_str(
+            r#"
+version = 1
+[columns."t.raw_bin"]
+strategy = "keep"
+[columns."t.price"]
+strategy = "drop"
+"#,
+        )
+        .unwrap();
+        let err_bin = derive_output_arrow_schema(&bin_schema, "t", &keep_bin).unwrap_err();
+        assert!(matches!(err_bin, MocksmithError::Anonymize { .. }));
+        assert!(err_bin.to_string().contains("losslessly"));
+
+        let keep_dec = Policy::from_toml_str(
+            r#"
+version = 1
+[columns."t.raw_bin"]
+strategy = "drop"
+[columns."t.price"]
+strategy = "keep"
+"#,
+        )
+        .unwrap();
+        let err_dec = derive_output_arrow_schema(&bin_schema, "t", &keep_dec).unwrap_err();
+        assert!(matches!(err_dec, MocksmithError::Anonymize { .. }));
+
+        // Redact/drop on binary & decimal still succeed cleanly
+        let safe_pol = Policy::from_toml_str(
+            r#"
+version = 1
+[columns."t.raw_bin"]
+strategy = "redact"
+[columns."t.price"]
+strategy = "drop"
+"#,
+        )
+        .unwrap();
+        let (out_schema, _) = derive_output_arrow_schema(&bin_schema, "t", &safe_pol).unwrap();
+        assert_eq!(out_schema.fields().len(), 1);
+        assert_eq!(out_schema.field(0).data_type(), &DataType::Utf8);
+    }
+
+    #[test]
+    fn parquet_writer_rejects_null_for_non_nullable_field() {
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let sink = SharedBytes::default();
+        let mut writer = create_parquet_writer_from_arrow_schema(
+            sink,
+            schema,
+            &ParquetWriteOptions::default(),
+            None,
+        )
+        .unwrap();
+        writer.write_record(&serde_json::json!({"id": 1})).unwrap();
+        writer
+            .write_record(&serde_json::json!({"id": null}))
+            .unwrap();
+        let err = writer.finish().unwrap_err();
+        assert!(matches!(
+            err,
+            MocksmithError::DataParse {
+                record_index: 1,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("non-nullable"));
     }
 }

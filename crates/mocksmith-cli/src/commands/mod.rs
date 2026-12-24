@@ -198,12 +198,31 @@ pub enum InputSource {
 }
 
 /// Open a CLI input argument (`-` buffers stdin bytes; file paths stay lazy for streaming).
+///
+/// Enforces [`MAX_STDIN_PARQUET_BYTES`] at read/allocation time for binary Parquet stdin streams.
 pub fn open_input_source(path: &str) -> Result<InputSource> {
     if path == "-" {
-        let mut buf = Vec::new();
-        let mut limited = std::io::stdin().take((MAX_STDIN_PARQUET_BYTES as u64) + 1);
-        limited.read_to_end(&mut buf)?;
-        Ok(InputSource::Stdin(buf))
+        let mut stdin = std::io::stdin();
+        let mut head = Vec::with_capacity(4);
+        stdin.by_ref().take(4).read_to_end(&mut head)?;
+        if is_parquet_magic(&head) {
+            let mut buf = head;
+            let remaining_cap = (MAX_STDIN_PARQUET_BYTES as u64).saturating_sub(buf.len() as u64);
+            stdin
+                .by_ref()
+                .take(remaining_cap + 1)
+                .read_to_end(&mut buf)?;
+            if buf.len() > MAX_STDIN_PARQUET_BYTES {
+                return Err(MocksmithError::InvalidArgument(format!(
+                    "stdin Parquet input exceeds {MAX_STDIN_PARQUET_BYTES} byte limit; pass a file path instead for O(batch) streaming"
+                )));
+            }
+            Ok(InputSource::Stdin(buf))
+        } else {
+            let mut buf = head;
+            stdin.read_to_end(&mut buf)?;
+            Ok(InputSource::Stdin(buf))
+        }
     } else {
         Ok(InputSource::File(PathBuf::from(path)))
     }
