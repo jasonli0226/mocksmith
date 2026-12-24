@@ -313,11 +313,14 @@ impl ResolvedRule {
         }
     }
 
+    /// Returns `true` when this rule activates an in-memory `CollisionGuard` (`pseudonymize` with `unique = true`).
     pub fn is_unique(&self) -> bool {
-        matches!(
-            self,
-            Self::Pseudonymize { unique: true, .. } | Self::Fpe { .. }
-        )
+        matches!(self, Self::Pseudonymize { unique: true, .. })
+    }
+
+    /// Returns `true` when this rule is inherently bijective in O(1) memory (`fpe`).
+    pub fn is_bijective(&self) -> bool {
+        matches!(self, Self::Fpe { .. })
     }
 }
 
@@ -1282,10 +1285,16 @@ preserve_format = false
         assert!(policy.requires_salt());
         assert!(!policy.uses_pseudonymize());
         assert!(
-            policy
+            !policy
                 .resolve_field("users", "account_no")
                 .unwrap()
                 .is_unique()
+        );
+        assert!(
+            policy
+                .resolve_field("users", "account_no")
+                .unwrap()
+                .is_bijective()
         );
 
         let invalid_cases = [

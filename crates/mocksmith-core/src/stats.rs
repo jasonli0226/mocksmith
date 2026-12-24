@@ -215,9 +215,9 @@ fn round4(val: f64) -> f64 {
 
 /// Normalized categorical frequency entry (non-PII columns only).
 ///
-/// Note: `value` holds real non-PII categorical labels from the source sample; never
-/// include `GenerationHints` in `inspect --json` or `--report json` outputs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Intentionally does NOT derive `Serialize` so raw categorical sample labels cannot be
+/// accidentally serialized into `inspect --json` or `--report json` outputs.
+#[derive(Debug, Clone, PartialEq)]
 pub struct WeightedCategory {
     pub value: Value,
     pub weight: f64,
@@ -272,17 +272,15 @@ pub enum RecommendedAction {
 }
 
 /// Optional empirical hints passed to the generator without mutating the structural IR.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+///
+/// Intentionally omits `Serialize`/`Deserialize` so non-PII categorical labels in
+/// `categorical_weights` cannot be accidentally serialized into diagnostic JSON outputs.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GenerationHints {
-    #[serde(default)]
     pub null_ratios: IndexMap<String, f64>,
-    #[serde(default)]
     pub numeric_cdfs: IndexMap<String, EmpiricalCdf>,
-    #[serde(default)]
     pub categorical_weights: IndexMap<String, Vec<WeightedCategory>>,
-    #[serde(default)]
     pub bool_true_ratios: IndexMap<String, f64>,
-    #[serde(default)]
     pub string_len_cdfs: IndexMap<String, EmpiricalCdf>,
 }
 

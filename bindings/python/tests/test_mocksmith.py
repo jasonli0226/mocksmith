@@ -72,7 +72,7 @@ STRONG_SALT = bytes(range(32))
 
 
 def test_version_and_exception_hierarchy() -> None:
-    assert mocksmith.__version__ == "0.5.0"
+    assert mocksmith.__version__ == "0.5.1"
     for cls in (
         mocksmith.InvalidArgumentError,
         mocksmith.SchemaError,

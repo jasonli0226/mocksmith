@@ -59,6 +59,7 @@ mod enabled {
     use std::io::Write;
     use std::path::Path;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use arrow_array::array::{
         Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Date64Array, Decimal128Array,
@@ -96,7 +97,7 @@ mod enabled {
     };
     use crate::error::{MocksmithError, Result};
     use crate::generator::Profile;
-    use crate::io::{LimitedWriter, RecordReader, RecordWriter};
+    use crate::io::{ByteLimitIoError, LimitedWriter, RecordReader, RecordWriter};
     use crate::ir::{FieldSchema, FieldType, ModelSchema, SchemaGraph, SemanticKind};
     use crate::parsers::infer::{InferOptions, infer_from_json_records_iter};
     use crate::stats::DatasetStats;
@@ -274,6 +275,8 @@ mod enabled {
         batch_buf: Vec<Value>,
         batch_size: usize,
         rows_flushed: usize,
+        max_bytes: Option<u64>,
+        limit_exceeded: Arc<AtomicBool>,
     }
 
     impl<W: Write + Send + 'static> ParquetRecordWriter<W> {
@@ -294,14 +297,17 @@ mod enabled {
                 .set_max_row_group_size(options.row_group_size)
                 .build();
             let limited = LimitedWriter::new(writer, max_bytes);
+            let limit_exceeded = limited.exceeded_flag();
             let arrow_writer = ArrowWriter::try_new(limited, schema.clone(), Some(props))
-                .map_err(map_parquet_write_err)?;
+                .map_err(|e| map_parquet_write_err(e, &limit_exceeded, max_bytes))?;
             Ok(Self {
                 schema,
                 writer: arrow_writer,
                 batch_buf: Vec::with_capacity(options.batch_size.clamp(1, 1024)),
                 batch_size: options.batch_size.max(1),
                 rows_flushed: 0,
+                max_bytes,
+                limit_exceeded,
             })
         }
 
@@ -310,7 +316,9 @@ mod enabled {
                 return Ok(());
             }
             let batch = build_record_batch(&self.schema, &self.batch_buf, self.rows_flushed)?;
-            self.writer.write(&batch).map_err(map_parquet_write_err)?;
+            self.writer
+                .write(&batch)
+                .map_err(|e| map_parquet_write_err(e, &self.limit_exceeded, self.max_bytes))?;
             self.rows_flushed += self.batch_buf.len();
             self.batch_buf.clear();
             Ok(())
@@ -328,7 +336,12 @@ mod enabled {
 
         fn finish(mut self: Box<Self>) -> Result<u64> {
             self.flush_batch()?;
-            let limited = self.writer.into_inner().map_err(map_parquet_write_err)?;
+            let limit_exceeded = self.limit_exceeded;
+            let max_bytes = self.max_bytes;
+            let limited = self
+                .writer
+                .into_inner()
+                .map_err(|e| map_parquet_write_err(e, &limit_exceeded, max_bytes))?;
             Ok(limited.bytes_written())
         }
     }
@@ -600,14 +613,13 @@ mod enabled {
     }
 
     /// Validate that an Arrow column under `strategy = "keep"` can round-trip losslessly
-    /// through JSON records. Binary, Decimal128/256, Float16, and Time32/64 fail closed
-    /// rather than silently degrading into UTF-8 or IEEE-754 floats.
+    /// through JSON records. Binary, Decimal128/256, Float16, Date64, and Time32/64 fail closed
+    /// rather than silently degrading or truncating precision.
     fn normalize_lossless_keep_arrow_type(dt: &DataType, full_col: &str) -> Result<DataType> {
         match dt {
             DataType::Dictionary(_, value_type) => {
                 normalize_lossless_keep_arrow_type(value_type, full_col)
             }
-            DataType::Date64 => Ok(DataType::Date32),
             DataType::Utf8View => Ok(DataType::Utf8),
             DataType::Binary
             | DataType::LargeBinary
@@ -615,6 +627,7 @@ mod enabled {
             | DataType::Decimal128(_, _)
             | DataType::Decimal256(_, _)
             | DataType::Float16
+            | DataType::Date64
             | DataType::Time32(_)
             | DataType::Time64(_) => Err(MocksmithError::Anonymize {
                 record_index: 0,
@@ -750,7 +763,14 @@ mod enabled {
 
         // Ensure every Arrow column exists in the schema (even for 0-row or all-null columns)
         // with its exact Arrow-derived structural type.
-        let root = graph.models.get_mut(&graph.root_model).expect("root model");
+        let root =
+            graph
+                .models
+                .get_mut(&graph.root_model)
+                .ok_or_else(|| MocksmithError::SchemaParse {
+                    pointer: "/".to_string(),
+                    message: "inferred Parquet schema missing root model".to_string(),
+                })?;
         for arrow_field in arrow_schema.fields() {
             let name = arrow_field.name();
             let arrow_ft = arrow_type_to_field_type(arrow_field.data_type());
@@ -896,6 +916,22 @@ mod enabled {
         }
     }
 
+    fn downcast_arrow<'a, T: Array + 'static>(
+        arr: &'a dyn Array,
+        col: &str,
+        record_index: usize,
+    ) -> Result<&'a T> {
+        arr.as_any()
+            .downcast_ref::<T>()
+            .ok_or_else(|| MocksmithError::DataParse {
+                record_index,
+                message: format!(
+                    "unexpected Arrow array implementation for type {:?} in column '{col}'",
+                    arr.data_type()
+                ),
+            })
+    }
+
     fn arrow_cell_to_json(
         arr: &dyn Array,
         row: usize,
@@ -908,95 +944,56 @@ mod enabled {
         match arr.data_type() {
             DataType::Null => Ok(Value::Null),
             DataType::Boolean => {
-                let a = arr.as_any().downcast_ref::<BooleanArray>().unwrap();
+                let a = downcast_arrow::<BooleanArray>(arr, col, record_index)?;
                 Ok(Value::Bool(a.value(row)))
             }
             DataType::Int8 => Ok(Value::Number(Number::from(
-                arr.as_any().downcast_ref::<Int8Array>().unwrap().value(row),
+                downcast_arrow::<Int8Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::Int16 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<Int16Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<Int16Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::Int32 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<Int32Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<Int32Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::Int64 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<Int64Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::UInt8 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<UInt8Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<UInt8Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::UInt16 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<UInt16Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<UInt16Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::UInt32 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<UInt32Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<UInt32Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::UInt64 => Ok(Value::Number(Number::from(
-                arr.as_any()
-                    .downcast_ref::<UInt64Array>()
-                    .unwrap()
-                    .value(row),
+                downcast_arrow::<UInt64Array>(arr, col, record_index)?.value(row),
             ))),
             DataType::Float16 => {
-                let f = arr
-                    .as_any()
-                    .downcast_ref::<Float16Array>()
-                    .unwrap()
+                let f = downcast_arrow::<Float16Array>(arr, col, record_index)?
                     .value(row)
                     .to_f64();
                 finite_f64_to_json(f, col, record_index)
             }
             DataType::Float32 => {
-                let f = f64::from(
-                    arr.as_any()
-                        .downcast_ref::<Float32Array>()
-                        .unwrap()
-                        .value(row),
-                );
+                let f =
+                    f64::from(downcast_arrow::<Float32Array>(arr, col, record_index)?.value(row));
                 finite_f64_to_json(f, col, record_index)
             }
             DataType::Float64 => {
-                let f = arr
-                    .as_any()
-                    .downcast_ref::<Float64Array>()
-                    .unwrap()
-                    .value(row);
+                let f = downcast_arrow::<Float64Array>(arr, col, record_index)?.value(row);
                 finite_f64_to_json(f, col, record_index)
             }
             DataType::Decimal128(_, scale) => {
-                let raw = arr
-                    .as_any()
-                    .downcast_ref::<Decimal128Array>()
-                    .unwrap()
-                    .value(row);
+                let raw = downcast_arrow::<Decimal128Array>(arr, col, record_index)?.value(row);
                 let f = (raw as f64) / 10_f64.powi(i32::from(*scale));
                 finite_f64_to_json(f, col, record_index)
             }
             DataType::Decimal256(_, _) => {
-                let s = arr
-                    .as_any()
-                    .downcast_ref::<Decimal256Array>()
-                    .unwrap()
-                    .value_as_string(row);
+                let s =
+                    downcast_arrow::<Decimal256Array>(arr, col, record_index)?.value_as_string(row);
                 let f: f64 = s.parse().map_err(|_| MocksmithError::DataParse {
                     record_index,
                     message: format!("non-representable Decimal256 value in column '{col}'"),
@@ -1004,98 +1001,62 @@ mod enabled {
                 finite_f64_to_json(f, col, record_index)
             }
             DataType::Utf8 => Ok(Value::String(
-                arr.as_any()
-                    .downcast_ref::<StringArray>()
-                    .unwrap()
+                downcast_arrow::<StringArray>(arr, col, record_index)?
                     .value(row)
                     .to_string(),
             )),
             DataType::LargeUtf8 => Ok(Value::String(
-                arr.as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .unwrap()
+                downcast_arrow::<LargeStringArray>(arr, col, record_index)?
                     .value(row)
                     .to_string(),
             )),
             DataType::Utf8View => Ok(Value::String(
-                arr.as_any()
-                    .downcast_ref::<StringViewArray>()
-                    .unwrap()
+                downcast_arrow::<StringViewArray>(arr, col, record_index)?
                     .value(row)
                     .to_string(),
             )),
             DataType::Binary => {
-                let b = arr
-                    .as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .unwrap()
-                    .value(row);
+                let b = downcast_arrow::<BinaryArray>(arr, col, record_index)?.value(row);
                 Ok(Value::String(crate::generator::realistic::encode_base64(b)))
             }
             DataType::LargeBinary => {
-                let b = arr
-                    .as_any()
-                    .downcast_ref::<LargeBinaryArray>()
-                    .unwrap()
-                    .value(row);
+                let b = downcast_arrow::<LargeBinaryArray>(arr, col, record_index)?.value(row);
                 Ok(Value::String(crate::generator::realistic::encode_base64(b)))
             }
             DataType::FixedSizeBinary(_) => {
-                let b = arr
-                    .as_any()
-                    .downcast_ref::<FixedSizeBinaryArray>()
-                    .unwrap()
-                    .value(row);
+                let b = downcast_arrow::<FixedSizeBinaryArray>(arr, col, record_index)?.value(row);
                 Ok(Value::String(crate::generator::realistic::encode_base64(b)))
             }
             DataType::Date32 => {
-                let days = arr
-                    .as_any()
-                    .downcast_ref::<Date32Array>()
-                    .unwrap()
-                    .value(row);
+                let days = downcast_arrow::<Date32Array>(arr, col, record_index)?.value(row);
                 days_since_epoch_to_iso(days, col, record_index).map(Value::String)
             }
             DataType::Date64 => {
-                let ms = arr
-                    .as_any()
-                    .downcast_ref::<Date64Array>()
-                    .unwrap()
-                    .value(row);
+                let ms = downcast_arrow::<Date64Array>(arr, col, record_index)?.value(row);
                 let days = ms.div_euclid(86_400_000) as i32;
                 days_since_epoch_to_iso(days, col, record_index).map(Value::String)
             }
             DataType::Timestamp(unit, _) => {
                 let ts = match unit {
                     TimeUnit::Second => {
-                        let v = arr
-                            .as_any()
-                            .downcast_ref::<TimestampSecondArray>()
-                            .unwrap()
+                        let v = downcast_arrow::<TimestampSecondArray>(arr, col, record_index)?
                             .value(row);
                         jiff::Timestamp::from_second(v)
                     }
                     TimeUnit::Millisecond => {
-                        let v = arr
-                            .as_any()
-                            .downcast_ref::<TimestampMillisecondArray>()
-                            .unwrap()
-                            .value(row);
+                        let v =
+                            downcast_arrow::<TimestampMillisecondArray>(arr, col, record_index)?
+                                .value(row);
                         jiff::Timestamp::from_millisecond(v)
                     }
                     TimeUnit::Microsecond => {
-                        let v = arr
-                            .as_any()
-                            .downcast_ref::<TimestampMicrosecondArray>()
-                            .unwrap()
-                            .value(row);
+                        let v =
+                            downcast_arrow::<TimestampMicrosecondArray>(arr, col, record_index)?
+                                .value(row);
                         jiff::Timestamp::from_microsecond(v)
                     }
                     TimeUnit::Nanosecond => {
-                        let v = arr
-                            .as_any()
-                            .downcast_ref::<TimestampNanosecondArray>()
-                            .unwrap()
+                        let v = downcast_arrow::<TimestampNanosecondArray>(arr, col, record_index)?
                             .value(row);
                         jiff::Timestamp::from_nanosecond(i128::from(v))
                     }
@@ -1107,37 +1068,30 @@ mod enabled {
                 Ok(Value::String(ts.to_string()))
             }
             DataType::Time32(TimeUnit::Second) => {
-                let secs = arr
-                    .as_any()
-                    .downcast_ref::<Time32SecondArray>()
-                    .unwrap()
-                    .value(row);
+                let secs = downcast_arrow::<Time32SecondArray>(arr, col, record_index)?.value(row);
                 Ok(Value::String(format_time_ns(
                     i64::from(secs) * 1_000_000_000,
                 )))
             }
             DataType::Time32(TimeUnit::Millisecond) => {
-                let ms = arr
-                    .as_any()
-                    .downcast_ref::<Time32MillisecondArray>()
-                    .unwrap()
-                    .value(row);
+                let ms =
+                    downcast_arrow::<Time32MillisecondArray>(arr, col, record_index)?.value(row);
                 Ok(Value::String(format_time_ns(i64::from(ms) * 1_000_000)))
             }
             DataType::Time64(TimeUnit::Microsecond) => {
-                let us = arr
-                    .as_any()
-                    .downcast_ref::<Time64MicrosecondArray>()
-                    .unwrap()
-                    .value(row);
-                Ok(Value::String(format_time_ns(us * 1_000)))
+                let us =
+                    downcast_arrow::<Time64MicrosecondArray>(arr, col, record_index)?.value(row);
+                let ns = us
+                    .checked_mul(1_000)
+                    .ok_or_else(|| MocksmithError::DataParse {
+                        record_index,
+                        message: format!("out-of-range Parquet Time64 value in column '{col}'"),
+                    })?;
+                Ok(Value::String(format_time_ns(ns)))
             }
             DataType::Time64(TimeUnit::Nanosecond) => {
-                let ns = arr
-                    .as_any()
-                    .downcast_ref::<Time64NanosecondArray>()
-                    .unwrap()
-                    .value(row);
+                let ns =
+                    downcast_arrow::<Time64NanosecondArray>(arr, col, record_index)?.value(row);
                 Ok(Value::String(format_time_ns(ns)))
             }
             DataType::Dictionary(_, _) => {
@@ -1158,7 +1112,7 @@ mod enabled {
                 )
             }
             DataType::List(_) => {
-                let a = arr.as_any().downcast_ref::<ListArray>().unwrap();
+                let a = downcast_arrow::<ListArray>(arr, col, record_index)?;
                 let list_val = a.value(row);
                 let mut out = Vec::with_capacity(list_val.len());
                 for i in 0..list_val.len() {
@@ -1167,7 +1121,7 @@ mod enabled {
                 Ok(Value::Array(out))
             }
             DataType::LargeList(_) => {
-                let a = arr.as_any().downcast_ref::<LargeListArray>().unwrap();
+                let a = downcast_arrow::<LargeListArray>(arr, col, record_index)?;
                 let list_val = a.value(row);
                 let mut out = Vec::with_capacity(list_val.len());
                 for i in 0..list_val.len() {
@@ -1176,7 +1130,7 @@ mod enabled {
                 Ok(Value::Array(out))
             }
             DataType::FixedSizeList(_, _) => {
-                let a = arr.as_any().downcast_ref::<FixedSizeListArray>().unwrap();
+                let a = downcast_arrow::<FixedSizeListArray>(arr, col, record_index)?;
                 let list_val = a.value(row);
                 let mut out = Vec::with_capacity(list_val.len());
                 for i in 0..list_val.len() {
@@ -1185,7 +1139,7 @@ mod enabled {
                 Ok(Value::Array(out))
             }
             DataType::Struct(fields) => {
-                let a = arr.as_any().downcast_ref::<StructArray>().unwrap();
+                let a = downcast_arrow::<StructArray>(arr, col, record_index)?;
                 let mut map = Map::with_capacity(fields.len());
                 for (idx, f) in fields.iter().enumerate() {
                     let sub_col = format!("{col}.{}", f.name());
@@ -1248,14 +1202,18 @@ mod enabled {
     fn format_time_ns(total_ns: i64) -> String {
         let clamped = total_ns.max(0);
         let total_secs = clamped / 1_000_000_000;
-        let sub_ms = (clamped % 1_000_000_000) / 1_000_000;
+        let sub_ns = clamped % 1_000_000_000;
         let h = (total_secs / 3600) % 24;
         let m = (total_secs % 3600) / 60;
         let s = total_secs % 60;
-        if sub_ms == 0 {
+        if sub_ns == 0 {
             format!("{h:02}:{m:02}:{s:02}")
+        } else if sub_ns % 1_000_000 == 0 {
+            format!("{h:02}:{m:02}:{s:02}.{:03}", sub_ns / 1_000_000)
+        } else if sub_ns % 1_000 == 0 {
+            format!("{h:02}:{m:02}:{s:02}.{:06}", sub_ns / 1_000)
         } else {
-            format!("{h:02}:{m:02}:{s:02}.{sub_ms:03}")
+            format!("{h:02}:{m:02}:{s:02}.{sub_ns:09}")
         }
     }
 
@@ -1616,7 +1574,8 @@ mod enabled {
             match v {
                 None | Some(Value::Null) => {
                     nulls.append_null();
-                    offsets.push(*offsets.last().unwrap());
+                    let last = offsets.last().copied().unwrap_or(0);
+                    offsets.push(last);
                 }
                 Some(Value::Array(arr)) => {
                     nulls.append_non_null();
@@ -1796,12 +1755,26 @@ mod enabled {
         }
     }
 
-    fn map_parquet_write_err(err: ParquetError) -> MocksmithError {
+    fn map_parquet_write_err(
+        err: ParquetError,
+        limit_exceeded: &AtomicBool,
+        max_bytes: Option<u64>,
+    ) -> MocksmithError {
+        if limit_exceeded.load(Ordering::Acquire) {
+            if let Some(limit) = max_bytes {
+                return MocksmithError::ByteLimitExceeded { limit };
+            }
+        }
         match err {
             ParquetError::External(e) => {
                 if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
-                    if io_err.kind() == std::io::ErrorKind::FileTooLarge {
-                        return MocksmithError::InvalidArgument(io_err.to_string());
+                    if let Some(limit_err) = io_err
+                        .get_ref()
+                        .and_then(|inner| inner.downcast_ref::<ByteLimitIoError>())
+                    {
+                        return MocksmithError::ByteLimitExceeded {
+                            limit: limit_err.limit,
+                        };
                     }
                     return MocksmithError::Io(std::io::Error::new(
                         io_err.kind(),
@@ -1810,14 +1783,9 @@ mod enabled {
                 }
                 MocksmithError::Io(std::io::Error::other(format!("Parquet write error: {e}")))
             }
-            other => {
-                let msg = other.to_string();
-                if msg.contains("--max-bytes") {
-                    MocksmithError::InvalidArgument(msg)
-                } else {
-                    MocksmithError::Io(std::io::Error::other(format!("Parquet write error: {msg}")))
-                }
-            }
+            other => MocksmithError::Io(std::io::Error::other(format!(
+                "Parquet write error: {other}"
+            ))),
         }
     }
 
@@ -2192,5 +2160,71 @@ strategy = "drop"
             }
         ));
         assert!(err.to_string().contains("non-nullable"));
+    }
+
+    #[test]
+    fn time64_preserves_submillisecond_precision_date64_keep_fails_closed_and_max_bytes_typed() {
+        use arrow_array::RecordBatch;
+        use arrow_array::array::{Time64MicrosecondArray, Time64NanosecondArray};
+        use arrow_schema::TimeUnit;
+        use parquet::arrow::ArrowWriter;
+
+        // 1. Time64 microsecond and nanosecond precision preserved on read
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("t_us", DataType::Time64(TimeUnit::Microsecond), false),
+            Field::new("t_ns", DataType::Time64(TimeUnit::Nanosecond), false),
+        ]));
+        let us_val = (12 * 3600 + 34 * 60 + 56) * 1_000_000 + 123_456;
+        let ns_val = (12 * 3600 + 34 * 60 + 56) * 1_000_000_000 + 123_456_789;
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Time64MicrosecondArray::from(vec![us_val])),
+                Arc::new(Time64NanosecondArray::from(vec![ns_val])),
+            ],
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        {
+            let mut w = ArrowWriter::try_new(&mut buf, schema, None).unwrap();
+            w.write(&batch).unwrap();
+            w.close().unwrap();
+        }
+        let mut reader = ParquetRecordReader::from_bytes(buf, 8).unwrap();
+        let rec = reader.next_record().unwrap().unwrap();
+        assert_eq!(rec["t_us"], "12:34:56.123456");
+        assert_eq!(rec["t_ns"], "12:34:56.123456789");
+
+        // 2. Date64 fails closed under strategy = "keep" (no silent ms truncation)
+        let date64_schema = Arc::new(Schema::new(vec![Field::new("d", DataType::Date64, true)]));
+        let keep_pol = Policy::from_toml_str(
+            r#"
+version = 1
+[columns."t.d"]
+strategy = "keep"
+"#,
+        )
+        .unwrap();
+        let err_date64 = derive_output_arrow_schema(&date64_schema, "t", &keep_pol).unwrap_err();
+        assert!(matches!(err_date64, MocksmithError::Anonymize { .. }));
+
+        // 3. ParquetRecordWriter returns typed ByteLimitExceeded when max_bytes is breached
+        let small_schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]));
+        let sink = SharedBytes::default();
+        let mut writer = create_parquet_writer_from_arrow_schema(
+            sink,
+            small_schema,
+            &ParquetWriteOptions::default(),
+            Some(16),
+        )
+        .unwrap();
+        writer
+            .write_record(&serde_json::json!({"s": "exceed-sixteen-bytes-payload"}))
+            .unwrap();
+        let err_limit = writer.finish().unwrap_err();
+        assert!(matches!(
+            err_limit,
+            MocksmithError::ByteLimitExceeded { limit: 16 }
+        ));
     }
 }

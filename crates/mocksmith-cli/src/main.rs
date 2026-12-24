@@ -65,7 +65,9 @@ fn main() -> ExitCode {
 
 fn error_exit_code(err: &MocksmithError) -> u8 {
     match err {
-        MocksmithError::InvalidArgument(_) | MocksmithError::Policy(_) => 2,
+        MocksmithError::InvalidArgument(_)
+        | MocksmithError::ByteLimitExceeded { .. }
+        | MocksmithError::Policy(_) => 2,
         MocksmithError::SchemaParse { .. }
         | MocksmithError::UnsupportedKeyword { .. }
         | MocksmithError::UnresolvedRef { .. }

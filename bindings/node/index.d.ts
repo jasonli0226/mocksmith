@@ -78,6 +78,7 @@ export interface ColumnPlan {
   namespace?: string
   semantic?: string
   unique: boolean
+  bijective: boolean
 }
 export interface AnonymizerTextResult {
   output: string

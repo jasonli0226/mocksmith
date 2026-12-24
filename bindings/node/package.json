@@ -1,6 +1,6 @@
 {
   "name": "mocksmith",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Schema-driven synthetic data generator, privacy-hygienic dataset inspector, validator, and referentially-consistent anonymizer.",
   "main": "index.js",
   "types": "index.d.ts",

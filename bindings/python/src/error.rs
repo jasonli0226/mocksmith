@@ -38,6 +38,7 @@ pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<
 pub fn map_core_err(err: CoreError) -> PyErr {
     match err {
         CoreError::InvalidArgument(msg) => InvalidArgumentError::new_err(msg),
+        CoreError::ByteLimitExceeded { .. } => InvalidArgumentError::new_err(err.to_string()),
         CoreError::SchemaParse { .. }
         | CoreError::UnsupportedKeyword { .. }
         | CoreError::UnresolvedRef { .. }

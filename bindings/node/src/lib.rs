@@ -228,6 +228,7 @@ pub struct ColumnPlan {
     pub namespace: Option<String>,
     pub semantic: Option<String>,
     pub unique: bool,
+    pub bijective: bool,
 }
 
 impl From<&CoreColumnPlan> for ColumnPlan {
@@ -238,6 +239,7 @@ impl From<&CoreColumnPlan> for ColumnPlan {
             namespace: p.namespace.clone(),
             semantic: p.semantic.clone(),
             unique: p.unique,
+            bijective: p.bijective,
         }
     }
 }

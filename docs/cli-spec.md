@@ -301,3 +301,5 @@ canonical_type = "string"           # string (width 6..=36 optional) | integer (
 width = 10
 preserve_format = true              # Preserves only punctuation separators (- . / ( ) space); rejects letters
 ```
+
+> **Note on integer FPE (`canonical_type = "integer"`):** Integer FPE zero-pads values to `width` digits internally and emits JSON/Parquet integers (`0..10^width`), which do not retain leading zeros on the wire. Use `canonical_type = "string"` with `width` when exact fixed-width strings preserving leading zeros are required.
