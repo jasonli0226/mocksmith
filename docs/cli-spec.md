@@ -100,7 +100,7 @@ mocksmith generate \
 * **SQL DDL & multi-table output (`--schema-type sql`):**
   * Generates tables in deterministic topological parent-before-child order, streaming each table while retaining only referenced foreign-key column tuples in memory.
   * `--table-rows TABLE=N` (repeatable) overrides row counts per table; setting a parent table to `0` rows when a child has a `NOT NULL` FK fails upfront with exit `2`.
-  * Multi-table output supports `--format sql` (stdout / `--output` / `--out-dir`), `--format json` (grouped streamed object or `--out-dir`), or `--format csv|jsonl` via `--out-dir <DIR>` or `--table <NAME>`.
+  * Multi-table output supports `--format sql` (stdout / `--output` / `--out-dir`), `--format json` (grouped streamed object or `--out-dir`), or `--format csv|jsonl|parquet` via `--out-dir <DIR>` or `--table <NAME>`.
   * File outputs (`--output` and `--out-dir`) write atomically via sibling temporary files so mid-stream failures leave zero partial files on disk.
 * **SQL `INSERT` output (`--format sql`):**
   * Supports `--sql-dialect generic|postgres|mysql|sqlite` and `--sql-batch-size <N>` (default `1`).
@@ -200,7 +200,7 @@ mocksmith inspect <INPUT...> \
 ---
 
 ### 3. `mocksmith validate`
-Validate JSON, JSONL, or CSV records against a JSON Schema or OpenAPI 3.0/3.1 component schema.
+Validate JSON, JSONL, CSV, or Parquet records against a JSON Schema or OpenAPI 3.0/3.1 component schema.
 
 ```bash
 mocksmith validate \

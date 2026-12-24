@@ -6,7 +6,7 @@
 [![Version: v0.5.0](https://img.shields.io/badge/version-v0.5.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml/badge.svg)](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml)
 
-`mocksmith` is a pure-Rust library, standalone CLI, and native Python/Node.js toolkit that solves two related problems with one unified schema engine:
+`mocksmith` is a pure-Rust library, standalone CLI, stdio MCP server, and native Python/Node.js/WASM toolkit that solves two related problems with one unified schema engine:
 
 1. **Generate realistic, schema-compliant mock data** from JSON Schema, OpenAPI 3.0/3.1 (JSON/YAML), SQL DDL (Generic/PostgreSQL/MySQL/SQLite), or inferred sample files (CSV/JSON/JSONL/Parquet) — deterministically, in milliseconds, with privacy-gated empirical distribution preservation (`--distribution`, `--distribution-from`) and an `--profile edge-cases` suite for boundary testing.
 2. **Inspect and anonymize real datasets** (CSV, JSON, JSONL, and Apache Parquet) into safer, realistic synthetic mirrors **without breaking formats or cross-file joins**, using keyed HMAC-SHA256 pseudonymization and bijective NIST SP 800-38G FF1-AES256 format-preserving encryption (`strategy = "fpe"`).
@@ -106,6 +106,17 @@ mocksmith generate \
   --profile edge-cases \
   --seed 42 \
   --format json
+
+# Generate zstd-compressed Parquet preserving empirical distributions from a sample dataset
+mocksmith generate \
+  --schema schemas/invoice.schema.json \
+  --distribution-from samples/prod_invoices.parquet \
+  --distribution empirical \
+  --rows 1000 \
+  --format parquet \
+  --parquet-compression zstd \
+  --validate \
+  --output fixtures/invoices.parquet
 ```
 
 ### 2. Inspect a dataset (zero raw values printed by default)
@@ -219,11 +230,13 @@ const safeOrders = anon.anonymizeRecords('orders', ordersRows).records
 mocksmith/
 ├── Cargo.toml                 # Workspace root (edition = "2024")
 ├── crates/
-│   ├── mocksmith-core/        # Pure Rust engine (no CLI/IO assumptions)
-│   └── mocksmith-cli/         # Standalone CLI binary (`mocksmith`)
+│   ├── mocksmith-core/        # Pure Rust engine (features: parallel, parquet)
+│   ├── mocksmith-cli/         # Standalone CLI binary (`mocksmith`)
+│   └── mocksmith-mcp/         # Synchronous stdio JSON-RPC 2.0 MCP server (`mocksmith-mcp`)
 ├── bindings/
 │   ├── python/                # PyO3 + maturin (`abi3-py39`) wheel + `.pyi` stubs
-│   └── node/                  # NAPI-RS native addon + auto-generated `index.d.ts`
+│   ├── node/                  # NAPI-RS native addon + auto-generated `index.d.ts`
+│   └── wasm/                  # wasm-bindgen pure-compute package (`mocksmith-wasm`)
 ├── skills/
 │   └── mocksmith/             # Official Agent Skill (`SKILL.md`, `REFERENCE.md`, `EXAMPLES.md`)
 ├── docs/                      # Architecture, CLI spec, agent guides, roadmap
