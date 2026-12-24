@@ -11,12 +11,21 @@ readme = "../../README.md"
 keywords = ["mock-data", "synthetic-data", "anonymizer", "json-schema", "pii"]
 categories = ["development-tools::testing", "encoding", "parser-implementations"]
 
+[features]
+default = []
+parquet = ["dep:arrow-array", "dep:arrow-buffer", "dep:arrow-schema", "dep:bytes", "dep:parquet"]
+
 [dependencies]
 aes.workspace = true
+arrow-array = { workspace = true, optional = true }
+arrow-buffer = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 csv.workspace = true
 hmac.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
+parquet = { workspace = true, optional = true }
 rand.workspace = true
 rand_chacha.workspace = true
 rayon.workspace = true

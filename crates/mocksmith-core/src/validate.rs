@@ -587,6 +587,9 @@ pub fn parse_records_for_validation(
         OutputFormat::Sql => Err(MocksmithError::InvalidArgument(
             "SQL format is write-only and cannot be validated as input records".to_string(),
         )),
+        OutputFormat::Parquet => Err(MocksmithError::InvalidArgument(
+            "Parquet files are binary; stream records via ParquetRecordReader instead".to_string(),
+        )),
     }
 }
 

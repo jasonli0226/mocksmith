@@ -23,7 +23,31 @@ pub(crate) fn ensure_unique_csv_headers(headers: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Sniff a dataset's serialization format (`Csv`, `Json`, or `Jsonl`) from an
+/// Returns `true` if `bytes` begins with the 4-byte Parquet magic header `PAR1`.
+pub fn is_parquet_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PAR1")
+}
+
+/// Sniff a dataset's serialization format (`Csv`, `Json`, `Jsonl`, or `Parquet`)
+/// directly from raw bytes and an optional path before attempting UTF-8 decoding.
+pub fn sniff_data_format_bytes(bytes: &[u8], path: Option<&Path>) -> OutputFormat {
+    if let Some(p) = path {
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("parquet") {
+                return OutputFormat::Parquet;
+            }
+        }
+    }
+    if is_parquet_magic(bytes) {
+        return OutputFormat::Parquet;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => sniff_data_format(text, path),
+        Err(_) => OutputFormat::Csv,
+    }
+}
+
+/// Sniff a dataset's serialization format (`Csv`, `Json`, `Jsonl`, or `Parquet`) from an
 /// optional file path extension and text content.
 ///
 /// Unlike [`crate::parsers::SchemaInputFormat::resolve`], this never returns
@@ -36,6 +60,7 @@ pub fn sniff_data_format(content: &str, path: Option<&Path>) -> OutputFormat {
                 "csv" => return OutputFormat::Csv,
                 "jsonl" | "ndjson" => return OutputFormat::Jsonl,
                 "json" => return OutputFormat::Json,
+                "parquet" => return OutputFormat::Parquet,
                 _ => {}
             }
         }
@@ -101,6 +126,9 @@ pub fn create_reader<R: BufRead + 'static>(
         OutputFormat::Json => Ok(Box::new(JsonArrayRecordReader::new(reader))),
         OutputFormat::Sql => Err(MocksmithError::InvalidArgument(
             "SQL format is write-only and cannot be read as a record stream".to_string(),
+        )),
+        OutputFormat::Parquet => Err(MocksmithError::InvalidArgument(
+            "Parquet streams require ParquetRecordReader::from_file() or from_bytes()".to_string(),
         )),
     }
 }

@@ -145,6 +145,20 @@ pub fn infer_from_records(
     )
 }
 
+/// Crate-internal helper shared by Parquet inference.
+#[cfg(feature = "parquet")]
+pub(crate) fn infer_from_json_records_iter<I>(
+    iter: I,
+    path_label: &str,
+    format_label: &str,
+    options: &InferOptions,
+) -> Result<(SchemaGraph, DatasetStats)>
+where
+    I: Iterator<Item = Value>,
+{
+    infer_from_json_records(iter, path_label, format_label, options)
+}
+
 fn infer_from_json_records<I>(
     iter: I,
     path_label: &str,
