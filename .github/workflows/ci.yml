@@ -20,10 +20,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test workspace
-        run: cargo test --workspace
+      - name: Clippy (default & no-default-features)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --no-default-features --all-targets -- -D warnings
+      - name: Test workspace (default & no-default-features)
+        run: |
+          cargo test --workspace
+          cargo test --workspace --no-default-features
+          cargo test -p mocksmith-core --features parquet
 
   python:
     name: Python bindings (PyO3 + maturin)

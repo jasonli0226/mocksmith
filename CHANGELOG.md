@@ -5,6 +5,10 @@ All notable changes to `mocksmith` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Feature-Gated Apache Arrow / Parquet Batch Streaming (`parquet` feature):**
+  - Added `mocksmith_core::io::parquet` (`ParquetRecordReader`, `ParquetRecordWriter`, `model_to_arrow_schema`, `derive_output_arrow_schema`, `infer_arrow_schema_from_records`, `infer_from_parquet`) backed by `arrow-array`/`arrow-buffer`/`arrow-schema`/`parquet` v54 (opt-in in `mocksmith-core`, enabled by default in `mocksmith-cli`).
+  - Added byte-level `PAR1` magic-header & `.parquet` detection across `generate`, `inspect`, `validate`, and `anonymize` (including extensionless `PAR1` files, `stdin` up to 256 MiB, multi-table SQL `--out-dir` atomic `.parquet` writes, Parquet-to-Parquet schema derivation with `on_parse_error = "redact"` widening and fail-closed Arrow `List` nested-rule rejection, and CSV/JSON/JSONL-to-Parquet conversion).
+  - Added `--parquet-compression snappy|zstd|gzip|none` and `--parquet-row-group-size` (`1..=1_048_576`, default `65_536`) to `generate` and `anonymize`; builds with `--no-default-features` parse flags uniformly and fail cleanly with exit code `2`.
 - **Bijective NIST SP 800-38G FF1 Format-Preserving Encryption (`strategy = "fpe"`):**
   - Added `mocksmith_core::anonymize::ff1` implementing NIST SP 800-38G FF1 over AES-256 (`aes = "0.8"`) for fixed-width decimal numeric IDs (`6..=36` digits for strings, `6..=18` digits for integers), meeting NIST SP 800-38G Rev 1 minimum domain size ($\ge 10^6$) in $O(1)$ stack memory.
   - Domain-separated HMAC-SHA256 subkey derivation per namespace wrapped in `Zeroizing`, zero collisions, full Rayon parallelism, and order-independent cross-file joins (with fail-closed punctuation-only `preserve_format` support).
