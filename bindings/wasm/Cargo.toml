@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "mocksmith-wasm"
+description = "WebAssembly (wasm-bindgen) pure-compute bindings for mocksmith."
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jasonli0226/mocksmith"
+authors = ["Jason Li"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+mocksmith-core = { path = "../../crates/mocksmith-core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+serde_json = { version = "1", features = ["preserve_order"] }
+wasm-bindgen = "0.2"
