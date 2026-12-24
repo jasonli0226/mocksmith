@@ -362,3 +362,63 @@ test('one-shot anonymizeRecords and anonymizeText auto mode and guards', () => {
   assert.equal(nullStats.columns.find((c) => c.name === 'last_name').nullCount, 0)
   assert.equal(nullStats.columns.find((c) => c.name === 'note').nullCount, 1)
 })
+
+test('FPE strategy and empirical distribution modes', () => {
+  const policy = `
+version = 1
+[namespaces.acct]
+columns = ["users.acct"]
+strategy = "fpe"
+width = 9
+preserve_format = true
+[columns."orders.acct"]
+strategy = "fpe"
+namespace = "acct"
+preserve_format = false
+`
+  assert.throws(() => new Anonymizer(policy), /MOCKSMITH_POLICY_ERROR/)
+
+  const anon = new Anonymizer(policy, { salt: STRONG_SALT })
+  const u = anon.anonymizeRecords('users', [{ acct: '123-456-789' }]).records[0].acct
+  const o = anon.anonymizeRecords('orders', [{ acct: '123456789' }]).records[0].acct
+  assert.equal(u.replace(/[^0-9]/g, ''), o)
+  assert.notEqual(o, '123456789')
+
+  const lines = ['amount,tier']
+  for (let i = 0; i < 100; i += 1) {
+    const amt = i < 90 ? 10 + (i % 10) : 950
+    const tier = i < 85 ? 'free' : 'pro'
+    lines.push(`${amt},${tier}`)
+  }
+  const csvSample = `${lines.join('\n')}\n`
+
+  const stats = inspect(csvSample, { format: 'csv' })
+  const amtCol = stats.columns.find((c) => c.name === 'amount')
+  assert.ok(amtCol.quantiles && amtCol.quantiles.p50 <= 20)
+
+  const emp = generate(csvSample, {
+    schemaType: 'csv',
+    rows: 300,
+    seed: 7,
+    distribution: 'empirical',
+  })
+  const medEmp = emp.map((r) => r.amount).sort((a, b) => a - b)[150]
+  assert.ok(medEmp <= 30)
+
+  const uni = generate(csvSample, {
+    schemaType: 'csv',
+    rows: 300,
+    seed: 7,
+    distribution: 'uniform',
+  })
+  const medUni = uni.map((r) => r.amount).sort((a, b) => a - b)[150]
+  assert.ok(medUni > 300)
+
+  assert.throws(
+    () =>
+      generate('{"type":"object","properties":{"x":{"type":"integer"}}}', {
+        distribution: 'empirical',
+      }),
+    /MOCKSMITH_INVALID_ARGUMENT/,
+  )
+})

@@ -15,6 +15,8 @@ mocksmith generate \
   [--max-bytes <N>] \
   [--seed <U64>] \
   [--profile realistic|edge-cases|minimal] \
+  [--distribution auto|empirical|uniform] \
+  [--distribution-from <PATH|->] \
   [--format json|jsonl|csv|sql] \
   [--sql-dialect generic|postgres|mysql|sqlite] \
   [--sql-batch-size <N>] \
@@ -83,15 +85,16 @@ mocksmith anonymize <INPUT...> \
   - `on_unmatched_column = "error"` (`error` | `redact` | `drop` | `keep`)
   - `preserve_nulls = true`
   - `on_parse_error = "error"` (`error` | `redact`)
-- `[namespaces.<name>]`: shares deterministic HMAC-SHA256 pseudonym mapping across columns in one or more files:
+- `[namespaces.<name>]`: shares deterministic HMAC-SHA256 pseudonym or bijective FF1 FPE mapping across columns in one or more files:
   - `columns = ["users.id", "orders.user_id"]`
   - `canonical_type = "uuid" | "integer" | "string"`
   - `case_fold = true | false`
-  - `strategy = "pseudonymize"`
-  - `semantic = "uuid" | "email" | "full_name" | "phone" | ...`
-  - `unique = true` (salted hash-only collision guard)
+  - `strategy = "pseudonymize" | "fpe"`
+  - `semantic = "uuid" | "email" | "full_name" | "phone" | ...` (`pseudonymize` only)
+  - `unique = true` (salted hash-only collision guard; `pseudonymize` only)
+  - `width = 6..=36` (optional for string `fpe`, required `6..=18` for integer `fpe`) and `preserve_format = true | false` (string `fpe` only)
 - `[columns."<alias>.<col>"]`:
-  - Strategies: `keep`, `drop`, `redact`, `mask`, `generalize`, `scrub_text`, `pseudonymize`.
+  - Strategies: `keep`, `drop`, `redact`, `mask`, `generalize`, `scrub_text`, `pseudonymize`, `fpe`.
   - `generalize`: `precision = "decade" | "year" | "month" | "ipv4_24" | "ipv4_16" | "ipv6_48" | "prefix3"`, or `bucket_size = <number>`.
   - `scrub_text`: `detectors = ["email", "phone", "ssn", "credit_card", "ipv4"]`.
 
@@ -103,7 +106,7 @@ Both bindings wrap `mocksmith-core` directly with strict JSON conversion (reject
 
 | Capability | Python (`import mocksmith`) | Node.js (`import ... from 'mocksmith'`) |
 |---|---|---|
-| Single-model generation | `generate(schema, *, schema_type="auto", component=None, rows=None, max_rows=1_000_000, seed=42, profile="realistic", validate=False)` | `generate(schema, { schemaType, component, rows, maxRows, seed, profile, validate })` |
+| Single-model generation | `generate(schema, *, schema_type="auto", component=None, rows=None, max_rows=1_000_000, seed=42, profile="realistic", distribution="auto", validate=False)` | `generate(schema, { schemaType, component, rows, maxRows, seed, profile, distribution, validate })` |
 | Multi-table SQL DDL | `generate_relational(ddl, *, dialect="generic", default_rows=None, table_rows=None, seed=42, profile="realistic", target_table=None, validate=False)` | `generateRelational(ddl, { dialect, defaultRows, tableRows, seed, profile, targetTable, validate })` |
 | SQL `INSERT` script | `generate_sql(ddl, *, dialect="generic", batch_size=1, table_rows=None, seed=42, validate=False)` | `generateSql(ddl, { dialect, batchSize, tableRows, seed, validate })` |
 | Inspect data / file | `inspect(content, ...)` / `inspect_file(path, ...)` / `emit_policy(content, alias=...)` | `inspect(content, ...)` / `inspectFile(path, ...)` / `emitPolicy(content, ...)` |

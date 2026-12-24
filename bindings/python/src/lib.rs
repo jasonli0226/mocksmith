@@ -10,8 +10,8 @@ use pyo3::types::{PyDict, PyList, PyString};
 use serde_json::Value;
 
 use mocksmith_core::{
-    AnonymizeOptions, Anonymizer as CoreAnonymizer, GenerateOptions, Generator, InferOptions,
-    LoadSchemaOptions, MultiTableSqlWriter, OutputFormat, Policy, Profile,
+    AnonymizeOptions, Anonymizer as CoreAnonymizer, DistributionMode, GenerateOptions, Generator,
+    InferOptions, LoadSchemaOptions, MultiTableSqlWriter, OutputFormat, Policy, Profile,
     RelationalGenerateOptions, Salt, SchemaGraph, SchemaInputFormat, SeedSource, SqlDialect,
     Violation, generate_relational as core_generate_relational, parse_records_for_validation,
     parsers, sniff_data_format, stream_relational, validate_alias, validate_record,
@@ -51,6 +51,17 @@ fn parse_profile(s: &str) -> PyResult<Profile> {
         "minimal" => Ok(Profile::Minimal),
         _ => Err(InvalidArgumentError::new_err(format!(
             "unsupported profile '{s}'; expected 'realistic', 'edge-cases', or 'minimal'"
+        ))),
+    }
+}
+
+fn parse_distribution(s: &str) -> PyResult<DistributionMode> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(DistributionMode::Auto),
+        "empirical" => Ok(DistributionMode::Empirical),
+        "uniform" => Ok(DistributionMode::Uniform),
+        _ => Err(InvalidArgumentError::new_err(format!(
+            "unsupported distribution '{s}'; expected 'auto', 'empirical', or 'uniform'"
         ))),
     }
 }
@@ -115,7 +126,7 @@ fn inspect_text_core(
 
 /// Generate deterministic synthetic records from a JSON Schema, OpenAPI component, or sample dataset.
 #[pyfunction]
-#[pyo3(signature = (schema, *, schema_type="auto", component=None, rows=None, max_rows=None, seed=None, profile="realistic", validate=false))]
+#[pyo3(signature = (schema, *, schema_type="auto", component=None, rows=None, max_rows=None, seed=None, profile="realistic", distribution="auto", validate=false))]
 #[allow(clippy::too_many_arguments)]
 fn generate(
     py: Python<'_>,
@@ -126,10 +137,12 @@ fn generate(
     max_rows: Option<&Bound<'_, PyAny>>,
     seed: Option<&Bound<'_, PyAny>>,
     profile: &str,
+    distribution: &str,
     validate: bool,
 ) -> PyResult<Py<PyAny>> {
     let fmt = parse_schema_type(schema_type, true)?;
     let prof = parse_profile(profile)?;
+    let dist_mode = parse_distribution(distribution)?;
     let rows_opt = match rows {
         Some(obj) => Some(extract_usize_strict(obj, "rows")?),
         None => None,
@@ -165,9 +178,33 @@ fn generate(
 
         let mut gen_opts = GenerateOptions::default()
             .seed_source(SeedSource::Seeded(seed_val))
-            .profile(prof);
+            .profile(prof)
+            .distribution(dist_mode);
         if let Some(stats) = &loaded.stats {
-            gen_opts = gen_opts.hints(stats.to_generation_hints());
+            let hints = stats.to_generation_hints();
+            if dist_mode == DistributionMode::Empirical
+                && loaded
+                    .graph
+                    .root()
+                    .map(|m| hints.matched_columns_for(m))
+                    .unwrap_or(0)
+                    == 0
+            {
+                return Err(GenerateFailure::Core(
+                    mocksmith_core::MocksmithError::InvalidArgument(
+                        "distribution='empirical' found zero matching non-PII empirical hints"
+                            .to_string(),
+                    ),
+                ));
+            }
+            gen_opts = gen_opts.hints(hints);
+        } else if dist_mode == DistributionMode::Empirical {
+            return Err(GenerateFailure::Core(
+                mocksmith_core::MocksmithError::InvalidArgument(
+                    "distribution='empirical' requires a sample dataset input (CSV, JSON, or JSONL)"
+                        .to_string(),
+                ),
+            ));
         }
 
         let mut generator =
@@ -272,6 +309,7 @@ fn generate_relational(
             max_total_rows: max_total,
             target_table: target_owned,
             validate,
+            ..Default::default()
         };
         let dataset = core_generate_relational(&parsed.graph, &opts)?;
         Ok::<_, mocksmith_core::MocksmithError>((dataset, parsed.warnings))
@@ -351,6 +389,7 @@ fn generate_sql(
             max_total_rows: max_total,
             target_table: target_owned,
             validate,
+            ..Default::default()
         };
         let mut buf = Vec::<u8>::new();
         let mut writer = MultiTableSqlWriter::new(&mut buf, sql_dialect, batch, None)?;
@@ -623,9 +662,9 @@ fn build_core_anonymizer(
         }
         None => None,
     };
-    if policy.uses_pseudonymize() && salt.is_none() {
+    if policy.requires_salt() && salt.is_none() {
         return Err(mocksmith_core::MocksmithError::Policy(
-            "policy uses 'pseudonymize', which requires a secret salt (>= 32 high-entropy bytes)"
+            "policy uses 'pseudonymize' or 'fpe', which requires a secret salt (>= 32 high-entropy bytes)"
                 .to_string(),
         ));
     }

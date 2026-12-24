@@ -71,6 +71,8 @@ mocksmith generate \
   [--max-bytes <N>] \
   [--seed <U64>] \
   [--profile realistic|edge-cases|minimal] \
+  [--distribution auto|empirical|uniform] \
+  [--distribution-from <PATH|->] \
   [--format json|jsonl|csv|sql] \
   [--sql-dialect generic|postgres|mysql|sqlite] \
   [--sql-batch-size <N>] \
@@ -85,6 +87,10 @@ mocksmith generate \
 * **`--profile edge-cases` row semantics:** Each schema produces a deterministic finite boundary suite of size $K$ (the maximum number of edge-case variants across fields, minimum `1`).
   * When `--rows` is **omitted** with `--profile edge-cases`, `mocksmith` emits all $K$ boundary records.
   * When `--rows <N>` is **explicitly passed**, `mocksmith` emits exactly $N$ records (truncating if $N < K$, or deterministically cycling with varied combinations if $N > K$).
+* **Distribution-preserving synthesis (`--distribution`, `--distribution-from`):**
+  * Under `--profile realistic`, sample-inferred schemas or formal schemas paired with `--distribution-from <SAMPLE_PATH|->` apply privacy-gated empirical distributions (21-knot inverse-CDF sampling for numeric columns & string lengths, weighted categories for non-PII low-cardinality columns, and empirical boolean/null ratios) while strictly honoring schema bounds (`minimum`, `maximum`, `exclusive*`, `multipleOf`, `enum`).
+  * `--distribution auto` (default) applies empirical hints when present; `--distribution empirical` fails with exit `2` if no sample/hints source matches target schema columns; `--distribution uniform` ignores empirical hints.
+  * PII columns (`detected_pii != null`) and small samples (`< 10` non-null rows) never record quantiles, CDFs, or categorical weights. `--profile edge-cases` and `--profile minimal` always ignore empirical hints.
 * **Safety guards:** `--max-rows` defaults to `1_000_000` (total rows summed across all generated tables; set `--max-rows 0` to disable) and `--max-bytes` is optional so runaway agent commands fail fast with exit code `2` instead of filling disk or stdout.
 * **OpenAPI 3.0 / 3.1 (`--schema-type openapi`, JSON or YAML):**
   * `--component <NAME>` selects `/components/schemas/<NAME>` (auto-selected when exactly 1 schema exists; omitted with >1 schemas exits `2`).
@@ -283,4 +289,11 @@ detectors = ["email", "phone", "ssn", "credit_card", "ipv4"]
 [columns."users.birth_date"]
 strategy = "generalize"
 precision = "decade"                # decade | year (decade reduces re-identification risk)
+
+[namespaces.account_ids]
+columns = ["users.account_no", "orders.account_no"]
+strategy = "fpe"                    # Bijective NIST SP 800-38G FF1-AES256 (O(1) memory, zero collisions)
+canonical_type = "string"           # string (width 6..=36 optional) | integer (width 6..=18 required)
+width = 10
+preserve_format = true              # Preserves only punctuation separators (- . / ( ) space); rejects letters
 ```

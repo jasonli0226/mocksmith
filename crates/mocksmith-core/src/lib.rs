@@ -22,7 +22,7 @@ pub use generator::relational::{
     GeneratedDataset, RelationalGenerateOptions, RelationalRunSummary, generate_relational,
     resolve_table_name_in_schema, stream_relational,
 };
-pub use generator::{GenerateOptions, Generator, Profile, SeedSource};
+pub use generator::{DistributionMode, GenerateOptions, Generator, Profile, SeedSource};
 pub use io::{
     MultiTableJsonWriter, MultiTableSqlWriter, OutputFormat, RecordReader, RecordWriter,
     SqlInsertWriter, SqlWriterOptions, create_dynamic_writer, create_reader, create_writer,
@@ -35,7 +35,10 @@ pub use ir::{
 pub use parsers::infer::InferOptions;
 pub use parsers::sql_ddl::{SqlDialect, SqlParseResult};
 pub use parsers::{LoadSchemaOptions, LoadedSchema, SchemaInputFormat};
-pub use stats::{ColumnStats, DatasetStats, GenerationHints, RecommendedAction, ValueCount};
+pub use stats::{
+    ColumnStats, DatasetStats, EmpiricalCdf, GenerationHints, NumericQuantiles, RecommendedAction,
+    ValueCount, WeightedCategory,
+};
 pub use validate::{Violation, parse_records_for_validation, validate_record};
 
 impl SchemaGraph {
@@ -297,5 +300,214 @@ mod tests {
                 .unwrap();
         assert_eq!(records.len(), 1);
         assert!(validate_record(&records[0], &schema, 0).is_empty());
+    }
+
+    #[test]
+    fn empirical_distribution_preserves_skew_weights_and_column_reorder_invariance() {
+        let mut csv_a = String::from("amount,tier,active,user_id\n");
+        let mut csv_b = String::from("user_id,active,tier,amount\n");
+        for i in 0..100 {
+            let amount = if i < 90 {
+                10 + (i % 11)
+            } else {
+                900 + (i - 90) * 10
+            };
+            let tier = if i < 80 {
+                "free"
+            } else if i < 95 {
+                "pro"
+            } else {
+                "enterprise"
+            };
+            let active = i < 90;
+            let uid = format!("550e8400-e29b-41d4-a716-44665544{:04}", i);
+            csv_a.push_str(&format!("{amount},{tier},{active},{uid}\n"));
+            csv_b.push_str(&format!("{uid},{active},{tier},{amount}\n"));
+        }
+
+        let (schema_a, stats_a) =
+            parsers::infer::infer_from_csv(&csv_a, "a.csv", &InferOptions::default()).unwrap();
+        let (_schema_b, stats_b) =
+            parsers::infer::infer_from_csv(&csv_b, "b.csv", &InferOptions::default()).unwrap();
+
+        // Column-reordering invariance: identical EmpiricalCdf knots regardless of column position
+        let hints_a = stats_a.to_generation_hints();
+        let hints_b = stats_b.to_generation_hints();
+        assert_eq!(
+            hints_a.numeric_cdfs["amount"],
+            hints_b.numeric_cdfs["amount"]
+        );
+        assert_eq!(
+            hints_a.categorical_weights["tier"],
+            hints_b.categorical_weights["tier"]
+        );
+        assert_eq!(
+            hints_a.bool_true_ratios["active"],
+            hints_b.bool_true_ratios["active"]
+        );
+
+        // Privacy gate: PII column `user_id` never gets quantiles/CDFs/categorical weights
+        let uid_col = stats_a
+            .columns
+            .iter()
+            .find(|c| c.name == "user_id")
+            .unwrap();
+        assert!(uid_col.detected_pii.is_some());
+        assert!(uid_col.quantiles.is_none());
+        assert!(!hints_a.numeric_cdfs.contains_key("user_id"));
+        assert!(!hints_a.categorical_weights.contains_key("user_id"));
+        assert!(!hints_a.string_len_cdfs.contains_key("user_id"));
+
+        // Privacy gate: serialized DatasetStats never leaks categorical strings
+        let serialized_stats = serde_json::to_string(&stats_a).unwrap();
+        assert!(!serialized_stats.contains("\"enterprise\""));
+        assert!(!serialized_stats.contains("\"free\""));
+        assert!(
+            stats_a
+                .columns
+                .iter()
+                .find(|c| c.name == "amount")
+                .unwrap()
+                .quantiles
+                .is_some()
+        );
+
+        // Empirical sampling preserves skewed distribution & category weights
+        let mut emp_gen = Generator::new(
+            schema_a.clone(),
+            GenerateOptions::default()
+                .seed_source(SeedSource::Seeded(77))
+                .hints(hints_a.clone())
+                .distribution(DistributionMode::Empirical),
+        )
+        .unwrap();
+        let emp_rows = emp_gen.take_records(2000).unwrap();
+        let mut amounts: Vec<i64> = emp_rows
+            .iter()
+            .map(|r| r["amount"].as_i64().unwrap())
+            .collect();
+        amounts.sort_unstable();
+        let median = amounts[amounts.len() / 2];
+        assert!(
+            (10..=25).contains(&median),
+            "expected skewed empirical median near 15, got {median}"
+        );
+        let free_count = emp_rows.iter().filter(|r| r["tier"] == "free").count();
+        let ent_count = emp_rows
+            .iter()
+            .filter(|r| r["tier"] == "enterprise")
+            .count();
+        assert!(
+            (1500..=1700).contains(&free_count),
+            "expected ~80% 'free' (1600), got {free_count}"
+        );
+        assert!(
+            (60..=150).contains(&ent_count),
+            "expected ~5% 'enterprise' (100), got {ent_count}"
+        );
+        let true_count = emp_rows
+            .iter()
+            .filter(|r| r["active"].as_bool() == Some(true))
+            .count();
+        assert!(
+            (1720..=1880).contains(&true_count),
+            "expected ~90% true (1800), got {true_count}"
+        );
+
+        // Uniform mode ignores empirical skew
+        let mut uni_gen = Generator::new(
+            schema_a.clone(),
+            GenerateOptions::default()
+                .seed_source(SeedSource::Seeded(77))
+                .hints(hints_a.clone())
+                .distribution(DistributionMode::Uniform),
+        )
+        .unwrap();
+        let uni_rows = uni_gen.take_records(2000).unwrap();
+        let mut uni_amounts: Vec<i64> = uni_rows
+            .iter()
+            .map(|r| r["amount"].as_i64().unwrap())
+            .collect();
+        uni_amounts.sort_unstable();
+        let uni_median = uni_amounts[uni_amounts.len() / 2];
+        assert!(
+            uni_median > 300,
+            "expected uniform median near ~500, got {uni_median}"
+        );
+
+        // EdgeCases and Minimal profiles ignore empirical hints identically
+        for profile in [Profile::EdgeCases, Profile::Minimal] {
+            let mut g_with = Generator::new(
+                schema_a.clone(),
+                GenerateOptions::default()
+                    .profile(profile)
+                    .hints(hints_a.clone()),
+            )
+            .unwrap();
+            let mut g_without = Generator::new(
+                schema_a.clone(),
+                GenerateOptions::default().profile(profile),
+            )
+            .unwrap();
+            assert_eq!(
+                g_with.take_records(5).unwrap(),
+                g_without.take_records(5).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn empirical_sampling_respects_tight_bounds_multiple_of_and_exclusive_bounds() {
+        let formal_schema = SchemaGraph::from_json_schema_str(
+            r#"{
+                "type": "object",
+                "required": ["qty", "rate"],
+                "properties": {
+                    "qty": { "type": "integer", "minimum": 50, "maximum": 100, "multipleOf": 7 },
+                    "rate": { "type": "number", "exclusiveMinimum": 0.0, "exclusiveMaximum": 1.0, "multipleOf": 0.1 }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let wide_samples: Vec<f64> = (0..100).map(|i| i as f64 * 10.0).collect();
+        let wide_rate: Vec<f64> = (0..100).map(|i| (i as f64) * 0.05 - 1.0).collect();
+        let mut hints = GenerationHints::default();
+        hints.numeric_cdfs.insert(
+            "qty".to_string(),
+            EmpiricalCdf::from_sorted_samples(&wide_samples).unwrap(),
+        );
+        hints.numeric_cdfs.insert(
+            "rate".to_string(),
+            EmpiricalCdf::from_sorted_samples(&wide_rate).unwrap(),
+        );
+
+        let mut generator = Generator::new(
+            formal_schema.clone(),
+            GenerateOptions::default()
+                .seed_source(SeedSource::Seeded(123))
+                .hints(hints)
+                .distribution(DistributionMode::Empirical),
+        )
+        .unwrap();
+
+        for (idx, rec) in generator.take_records(500).unwrap().iter().enumerate() {
+            let viols = validate_record(rec, &formal_schema, idx);
+            assert!(
+                viols.is_empty(),
+                "record {idx} failed validation under tight multipleOf/exclusive bounds: {viols:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn small_sample_below_threshold_suppresses_quantiles() {
+        let csv_small = "amount\n10\n20\n30\n40\n50\n";
+        let (_schema, stats) =
+            parsers::infer::infer_from_csv(csv_small, "small.csv", &InferOptions::default())
+                .unwrap();
+        let col = &stats.columns[0];
+        assert!(col.quantiles.is_none());
+        assert!(stats.to_generation_hints().numeric_cdfs.is_empty());
     }
 }

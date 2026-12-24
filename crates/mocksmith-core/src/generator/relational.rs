@@ -6,9 +6,11 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{MocksmithError, Result};
 use crate::generator::{
-    MockRng, Profile, SeedSource, auto_increment_value, disambiguate_unique, edge_cases, realistic,
+    DistributionMode, MockRng, Profile, SeedSource, auto_increment_value, disambiguate_unique,
+    edge_cases, realistic,
 };
 use crate::ir::{ModelSchema, Relation, SchemaGraph};
+use crate::stats::GenerationHints;
 use crate::validate::{Violation, validate_model};
 
 const MAX_SAMPLE_VIOLATIONS: usize = 20;
@@ -28,11 +30,19 @@ pub struct RelationalGenerateOptions {
     pub target_table: Option<String>,
     /// Run inline schema + PK/UNIQUE + FK referential integrity validation during streaming.
     pub validate: bool,
+    /// Optional per-table empirical generation hints (non-FK columns under `Profile::Realistic`).
+    pub table_hints: IndexMap<String, GenerationHints>,
+    /// Distribution mode controlling whether `table_hints` are applied under `Profile::Realistic`.
+    pub distribution: DistributionMode,
 }
 
 impl RelationalGenerateOptions {
     pub fn set_table_row(&mut self, table: impl Into<String>, rows: usize) {
         self.table_rows.insert(table.into(), rows);
+    }
+
+    pub fn set_table_hints(&mut self, table: impl Into<String>, hints: GenerationHints) {
+        self.table_hints.insert(table.into(), hints);
     }
 }
 
@@ -46,6 +56,8 @@ impl Default for RelationalGenerateOptions {
             max_total_rows: 1_000_000,
             target_table: None,
             validate: false,
+            table_hints: IndexMap::new(),
+            distribution: DistributionMode::Auto,
         }
     }
 }
@@ -236,8 +248,19 @@ where
         let table_seed = derive_table_seed(options.seed_source, table_name);
         let mut rng = MockRng::from_source(table_seed);
 
-        let mut table_ctx =
-            TableGenContext::new(table_name, model, &table_rels, &key_pool, &mut rng);
+        let table_hints = if options.distribution != DistributionMode::Uniform {
+            options.table_hints.get(table_name)
+        } else {
+            None
+        };
+        let mut table_ctx = TableGenContext::new(
+            table_name,
+            model,
+            &table_rels,
+            &key_pool,
+            table_hints,
+            &mut rng,
+        );
 
         let tracked_for_this_table = tracked_keys_by_table
             .get(table_name)
@@ -367,6 +390,7 @@ struct TableGenContext<'a> {
     unique_fk_pools: HashMap<usize, Vec<usize>>,
     /// Columns targeted by a self-referential FK on this table (must stay immutable once populated).
     self_fk_target_cols: HashSet<String>,
+    hints: Option<&'a GenerationHints>,
 }
 
 impl<'a> TableGenContext<'a> {
@@ -375,6 +399,7 @@ impl<'a> TableGenContext<'a> {
         model: &'a ModelSchema,
         relations: &[&'a Relation],
         key_pool: &HashMap<KeyPoolKey, KeyPoolEntry>,
+        hints: Option<&'a GenerationHints>,
         rng: &mut MockRng,
     ) -> Self {
         // Order non-self FKs before self-referential FKs so any self-FK whose `to_fields`
@@ -473,6 +498,7 @@ impl<'a> TableGenContext<'a> {
             seen_val_tuples,
             unique_fk_pools,
             self_fk_target_cols,
+            hints,
         }
     }
 
@@ -505,7 +531,7 @@ impl<'a> TableGenContext<'a> {
             if self.fk_cols.contains(name) {
                 continue;
             }
-            let val = generate_single_column_value(name, field, row_idx, profile, rng)?;
+            let val = generate_single_column_value(name, field, row_idx, profile, self.hints, rng)?;
             map.insert(name.clone(), val);
         }
 
@@ -531,6 +557,7 @@ impl<'a> TableGenContext<'a> {
                                 field,
                                 row_idx,
                                 Profile::Realistic,
+                                self.hints,
                                 rng,
                             )?;
                             map.insert(col.clone(), val);
@@ -644,8 +671,14 @@ impl<'a> TableGenContext<'a> {
             if attempts > 0 {
                 for col in &resamplable_mixed_cols {
                     let field = &self.model.fields[col];
-                    let val =
-                        generate_single_column_value(col, field, row_idx, Profile::Realistic, rng)?;
+                    let val = generate_single_column_value(
+                        col,
+                        field,
+                        row_idx,
+                        Profile::Realistic,
+                        self.hints,
+                        rng,
+                    )?;
                     map.insert(col.clone(), val);
                 }
             }
@@ -986,13 +1019,23 @@ fn generate_single_column_value(
     field: &crate::ir::FieldSchema,
     row_idx: usize,
     profile: Profile,
+    table_hints: Option<&GenerationHints>,
     rng: &mut MockRng,
 ) -> Result<Value> {
     if field.constraints.auto_increment && matches!(field.ty, crate::ir::FieldType::Integer) {
         return auto_increment_value(name, field, row_idx);
     }
     match profile {
-        Profile::Realistic => realistic::generate_field(rng, field, !field.nullable, None),
+        Profile::Realistic => {
+            let field_hint = table_hints.map(|h| realistic::FieldHint {
+                null_ratio: h.null_ratios.get(name).copied(),
+                numeric_cdf: h.numeric_cdfs.get(name),
+                categorical_weights: h.categorical_weights.get(name).map(Vec::as_slice),
+                bool_true_ratio: h.bool_true_ratios.get(name).copied(),
+                string_len_cdf: h.string_len_cdfs.get(name),
+            });
+            realistic::generate_field_with_hint(rng, field, !field.nullable, field_hint.as_ref())
+        }
         Profile::EdgeCases => {
             let cands = edge_cases::edge_candidates(field);
             Ok(cands[row_idx % cands.len()].clone())
@@ -1057,6 +1100,7 @@ mod tests {
             max_total_rows: 1000,
             target_table: None,
             validate: true,
+            ..Default::default()
         };
 
         let ds = generate_relational(&parsed.graph, &opts).expect("valid relational dataset");

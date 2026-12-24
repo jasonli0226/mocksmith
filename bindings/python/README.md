@@ -22,13 +22,21 @@ schema = """
 # Deterministic realistic fixtures with inline validation
 rows = mocksmith.generate(schema, rows=10, seed=42, validate=True)
 
+# Distribution-preserving synthesis from a sample dataset (empirical | uniform | auto)
+sampled_rows = mocksmith.generate(sample_csv, schema_type="csv", rows=100, seed=42, distribution="empirical")
+
 # Systematic edge-case boundary suite
 edge_cases = mocksmith.generate(schema, profile="edge-cases", seed=42, validate=True)
 
-# Privacy-hygienic PII inspection (never exposes raw field values)
+# Privacy-hygienic PII inspection (never exposes raw field values; emits quantiles for non-PII numeric columns with >= 10 rows)
 report = mocksmith.inspect("id,email\n1,alice@example.org\n")
 assert report["has_pii"] is True
 ```
+
+## Notes
+- `strategy = "fpe"` (NIST SP 800-38G FF1-AES256 bijective FPE) is supported in `Anonymizer` and requires a secret `salt` (≥ 32 high-entropy bytes).
+- Empirical `GenerationHints` extracted internally from sample datasets retain non-PII categorical labels solely for weighted sampling; `inspect()` never returns raw categorical labels unless `show_top_values=True` is explicitly passed on non-PII columns.
+- Python wheels intentionally omit Apache Arrow/Parquet to stay lightweight (use PyArrow/Polars/DuckDB alongside `mocksmith`, or the `mocksmith` CLI).
 
 ## Relational SQL DDL & Cross-Dataset Anonymization
 
