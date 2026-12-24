@@ -64,7 +64,10 @@ fn generate_with_distribution_from_preserves_skew_and_hides_raw_hints_in_report(
     let stderr = String::from_utf8(out.stderr).unwrap();
     let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
     assert_eq!(report["resolved_options"]["distribution"], "empirical");
-    assert_eq!(report["resolved_options"]["distribution_columns_matched"], 2);
+    assert_eq!(
+        report["resolved_options"]["distribution_columns_matched"],
+        2
+    );
     assert_eq!(report["validation"]["violations"], 0);
     // Privacy gate: report JSON must NEVER leak raw categorical labels or sample emails
     assert!(!stderr.contains("enterprise"));
@@ -150,7 +153,11 @@ fn inspect_emits_quantiles_for_non_pii_and_suppresses_for_pii() {
 fn anonymize_fpe_cross_file_joins_and_verify_unique_warning() {
     let tmp = TempDir::new().unwrap();
     let salt_path = tmp.path().join("salt.bin");
-    std::fs::write(&salt_path, (0u8..32).map(|i| i.wrapping_mul(13)).collect::<Vec<_>>()).unwrap();
+    std::fs::write(
+        &salt_path,
+        (0u8..32).map(|i| i.wrapping_mul(13)).collect::<Vec<_>>(),
+    )
+    .unwrap();
 
     let policy_path = tmp.path().join("policy.toml");
     std::fs::write(

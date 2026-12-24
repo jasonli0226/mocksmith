@@ -314,7 +314,10 @@ impl ResolvedRule {
     }
 
     pub fn is_unique(&self) -> bool {
-        matches!(self, Self::Pseudonymize { unique: true, .. } | Self::Fpe { .. })
+        matches!(
+            self,
+            Self::Pseudonymize { unique: true, .. } | Self::Fpe { .. }
+        )
     }
 }
 
@@ -485,7 +488,10 @@ impl Policy {
                     "column '{selector}' cannot appear in both [namespaces.{ns_name}] and [columns]"
                 )));
             }
-            let base_ns = rule.namespace.as_deref().and_then(|n| self.namespaces.get(n));
+            let base_ns = rule
+                .namespace
+                .as_deref()
+                .and_then(|n| self.namespaces.get(n));
             validate_column_rule(selector, rule, base_ns)?;
 
             if matches!(rule.strategy, Strategy::Pseudonymize | Strategy::Fpe) {
@@ -553,7 +559,9 @@ impl Policy {
 
     /// Returns true if any rule in this policy uses `fpe`.
     pub fn uses_fpe(&self) -> bool {
-        self.namespaces.values().any(|n| n.strategy == Strategy::Fpe)
+        self.namespaces
+            .values()
+            .any(|n| n.strategy == Strategy::Fpe)
             || self.columns.values().any(|c| c.strategy == Strategy::Fpe)
     }
 
@@ -1273,7 +1281,12 @@ preserve_format = false
         assert!(policy.uses_fpe());
         assert!(policy.requires_salt());
         assert!(!policy.uses_pseudonymize());
-        assert!(policy.resolve_field("users", "account_no").unwrap().is_unique());
+        assert!(
+            policy
+                .resolve_field("users", "account_no")
+                .unwrap()
+                .is_unique()
+        );
 
         let invalid_cases = [
             // width < 6 (violates NIST SP 800-38G Rev 1)

@@ -980,9 +980,12 @@ width = 8
         assert!(u1[0]["seq_id"].is_i64());
 
         // Fail-closed privacy guard: alphabetic prefix in preserve_format = true must error
-        let mut anon_bad =
-            Anonymizer::new(policy.clone(), Some(test_salt()), AnonymizeOptions::default())
-                .unwrap();
+        let mut anon_bad = Anonymizer::new(
+            policy.clone(),
+            Some(test_salt()),
+            AnonymizeOptions::default(),
+        )
+        .unwrap();
         let err = anon_bad
             .anonymize_records(
                 "users",

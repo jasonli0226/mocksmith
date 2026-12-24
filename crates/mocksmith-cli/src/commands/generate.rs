@@ -263,8 +263,8 @@ pub fn run(args: GenerateArgs) -> std::result::Result<ExitStatus, MocksmithError
                 "--table on a single-model schema is only valid with --format sql".to_string(),
             ));
         }
-        let effective_hints = external_hints
-            .or_else(|| loaded.stats.as_ref().map(|s| s.to_generation_hints()));
+        let effective_hints =
+            external_hints.or_else(|| loaded.stats.as_ref().map(|s| s.to_generation_hints()));
         run_single_model(
             &args,
             &loaded.graph,
@@ -504,7 +504,10 @@ fn run_single_model(
     });
     if let Some(map) = resolved.as_object_mut() {
         if matched_cols > 0 || args.distribution_from.is_some() {
-            map.insert("distribution_columns_matched".to_string(), json!(matched_cols));
+            map.insert(
+                "distribution_columns_matched".to_string(),
+                json!(matched_cols),
+            );
         }
         if let Some(comp) = &args.component {
             map.insert("component".to_string(), json!(comp));
@@ -547,27 +550,26 @@ fn run_relational(
         ..Default::default()
     };
 
-    let (matched_cols, extra_warnings) = if external_hints.is_some()
-        || distribution == DistributionMode::Empirical
-    {
-        let target_name = match &args.table {
-            Some(t) => resolve_table_name_in_schema(schema, t)?,
-            None => schema.root_model.clone(),
+    let (matched_cols, extra_warnings) =
+        if external_hints.is_some() || distribution == DistributionMode::Empirical {
+            let target_name = match &args.table {
+                Some(t) => resolve_table_name_in_schema(schema, t)?,
+                None => schema.root_model.clone(),
+            };
+            let model = &schema.models[&target_name];
+            let (matched, warns) = evaluate_distribution_hints(
+                model,
+                external_hints,
+                distribution,
+                args.distribution_from.is_some(),
+            )?;
+            if let Some(h) = external_hints {
+                rel_opts.set_table_hints(target_name, h.clone());
+            }
+            (matched, warns)
+        } else {
+            (0, Vec::new())
         };
-        let model = &schema.models[&target_name];
-        let (matched, warns) = evaluate_distribution_hints(
-            model,
-            external_hints,
-            distribution,
-            args.distribution_from.is_some(),
-        )?;
-        if let Some(h) = external_hints {
-            rel_opts.set_table_hints(target_name, h.clone());
-        }
-        (matched, warns)
-    } else {
-        (0, Vec::new())
-    };
 
     let mut seen_override_tables: HashSet<String> = HashSet::new();
     for spec in &args.table_rows {
@@ -679,7 +681,10 @@ fn run_relational(
     });
     if let Some(map) = resolved.as_object_mut() {
         if matched_cols > 0 || args.distribution_from.is_some() {
-            map.insert("distribution_columns_matched".to_string(), json!(matched_cols));
+            map.insert(
+                "distribution_columns_matched".to_string(),
+                json!(matched_cols),
+            );
         }
         map.insert("sql_dialect".to_string(), json!(sql_dialect));
     }

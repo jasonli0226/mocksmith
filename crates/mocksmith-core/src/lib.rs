@@ -307,7 +307,11 @@ mod tests {
         let mut csv_a = String::from("amount,tier,active,user_id\n");
         let mut csv_b = String::from("user_id,active,tier,amount\n");
         for i in 0..100 {
-            let amount = if i < 90 { 10 + (i % 11) } else { 900 + (i - 90) * 10 };
+            let amount = if i < 90 {
+                10 + (i % 11)
+            } else {
+                900 + (i - 90) * 10
+            };
             let tier = if i < 80 {
                 "free"
             } else if i < 95 {
@@ -329,7 +333,10 @@ mod tests {
         // Column-reordering invariance: identical EmpiricalCdf knots regardless of column position
         let hints_a = stats_a.to_generation_hints();
         let hints_b = stats_b.to_generation_hints();
-        assert_eq!(hints_a.numeric_cdfs["amount"], hints_b.numeric_cdfs["amount"]);
+        assert_eq!(
+            hints_a.numeric_cdfs["amount"],
+            hints_b.numeric_cdfs["amount"]
+        );
         assert_eq!(
             hints_a.categorical_weights["tier"],
             hints_b.categorical_weights["tier"]
@@ -340,7 +347,11 @@ mod tests {
         );
 
         // Privacy gate: PII column `user_id` never gets quantiles/CDFs/categorical weights
-        let uid_col = stats_a.columns.iter().find(|c| c.name == "user_id").unwrap();
+        let uid_col = stats_a
+            .columns
+            .iter()
+            .find(|c| c.name == "user_id")
+            .unwrap();
         assert!(uid_col.detected_pii.is_some());
         assert!(uid_col.quantiles.is_none());
         assert!(!hints_a.numeric_cdfs.contains_key("user_id"));
@@ -351,13 +362,15 @@ mod tests {
         let serialized_stats = serde_json::to_string(&stats_a).unwrap();
         assert!(!serialized_stats.contains("\"enterprise\""));
         assert!(!serialized_stats.contains("\"free\""));
-        assert!(stats_a
-            .columns
-            .iter()
-            .find(|c| c.name == "amount")
-            .unwrap()
-            .quantiles
-            .is_some());
+        assert!(
+            stats_a
+                .columns
+                .iter()
+                .find(|c| c.name == "amount")
+                .unwrap()
+                .quantiles
+                .is_some()
+        );
 
         // Empirical sampling preserves skewed distribution & category weights
         let mut emp_gen = Generator::new(
@@ -380,7 +393,10 @@ mod tests {
             "expected skewed empirical median near 15, got {median}"
         );
         let free_count = emp_rows.iter().filter(|r| r["tier"] == "free").count();
-        let ent_count = emp_rows.iter().filter(|r| r["tier"] == "enterprise").count();
+        let ent_count = emp_rows
+            .iter()
+            .filter(|r| r["tier"] == "enterprise")
+            .count();
         assert!(
             (1500..=1700).contains(&free_count),
             "expected ~80% 'free' (1600), got {free_count}"
@@ -428,9 +444,11 @@ mod tests {
                     .hints(hints_a.clone()),
             )
             .unwrap();
-            let mut g_without =
-                Generator::new(schema_a.clone(), GenerateOptions::default().profile(profile))
-                    .unwrap();
+            let mut g_without = Generator::new(
+                schema_a.clone(),
+                GenerateOptions::default().profile(profile),
+            )
+            .unwrap();
             assert_eq!(
                 g_with.take_records(5).unwrap(),
                 g_without.take_records(5).unwrap()

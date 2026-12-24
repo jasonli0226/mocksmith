@@ -236,7 +236,11 @@ pub(crate) fn align_int_to_multiple(val: i64, low: i64, high: i64, mult: f64) ->
             } else {
                 low.saturating_add(step - rem)
             };
-            if first <= high { first } else { val.clamp(low, high) }
+            if first <= high {
+                first
+            } else {
+                val.clamp(low, high)
+            }
         }
     }
 }
@@ -464,7 +468,10 @@ fn generate_string(
         None => {
             if let Some(len_cdf) = hint.and_then(|h| h.string_len_cdf) {
                 let low = constraints.min_len.unwrap_or(1) as f64;
-                let high = constraints.max_len.unwrap_or(256).max(constraints.min_len.unwrap_or(1)) as f64;
+                let high = constraints
+                    .max_len
+                    .unwrap_or(256)
+                    .max(constraints.min_len.unwrap_or(1)) as f64;
                 if let Some(sampled) = len_cdf.sample_bounded(rng, low, high) {
                     let target = (sampled.round() as usize).clamp(low as usize, high as usize);
                     return synthesize_words_of_len(rng, target, constraints);
@@ -498,7 +505,11 @@ fn choose_weighted_str<'a>(rng: &mut MockRng, items: &[(&'a str, f64)]) -> Optio
     Some(items.last()?.0)
 }
 
-fn synthesize_words_of_len(rng: &mut MockRng, target_len: usize, constraints: &Constraints) -> String {
+fn synthesize_words_of_len(
+    rng: &mut MockRng,
+    target_len: usize,
+    constraints: &Constraints,
+) -> String {
     if target_len == 0 {
         return fit_string_length(String::new(), constraints);
     }

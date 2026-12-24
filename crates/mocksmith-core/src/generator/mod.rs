@@ -235,7 +235,12 @@ impl Generator {
                 Some(realistic::FieldHint {
                     null_ratio: self.options.hints.null_ratios.get(name).copied(),
                     numeric_cdf: self.options.hints.numeric_cdfs.get(name),
-                    categorical_weights: self.options.hints.categorical_weights.get(name).map(Vec::as_slice),
+                    categorical_weights: self
+                        .options
+                        .hints
+                        .categorical_weights
+                        .get(name)
+                        .map(Vec::as_slice),
                     bool_true_ratio: self.options.hints.bool_true_ratios.get(name).copied(),
                     string_len_cdf: self.options.hints.string_len_cdfs.get(name),
                 })

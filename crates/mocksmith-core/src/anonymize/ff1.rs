@@ -365,9 +365,12 @@ mod tests {
         let s1 = Salt::from_bytes((0u8..32).collect(), false).unwrap().0;
         let s2 = Salt::from_bytes((1u8..33).collect(), false).unwrap().0;
 
-        let a = encrypt_decimal_with_salt(&s1, "ns_a", CanonicalType::String, "0012345678").unwrap();
-        let b = encrypt_decimal_with_salt(&s1, "ns_b", CanonicalType::String, "0012345678").unwrap();
-        let c = encrypt_decimal_with_salt(&s2, "ns_a", CanonicalType::String, "0012345678").unwrap();
+        let a =
+            encrypt_decimal_with_salt(&s1, "ns_a", CanonicalType::String, "0012345678").unwrap();
+        let b =
+            encrypt_decimal_with_salt(&s1, "ns_b", CanonicalType::String, "0012345678").unwrap();
+        let c =
+            encrypt_decimal_with_salt(&s2, "ns_a", CanonicalType::String, "0012345678").unwrap();
         let d =
             encrypt_decimal_with_salt(&s1, "ns_a", CanonicalType::Integer, "0012345678").unwrap();
 
