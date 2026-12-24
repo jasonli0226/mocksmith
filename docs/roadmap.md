@@ -62,8 +62,8 @@
 **Goal:** Analytics pipeline support and privacy-hardened synthesis.
 
 - [ ] Feature-gated `parquet` support (Apache Arrow batch streaming)
-- [ ] Distribution-preserving synthesis (empirical quantiles & categorical weights from `InferenceStats`)
-- [ ] Bijective FF1-style format-preserving encryption for fixed-width numeric IDs
+- [x] Distribution-preserving synthesis (empirical quantiles & categorical weights from `InferenceStats`)
+- [x] Bijective FF1-style format-preserving encryption for fixed-width numeric IDs
 - [ ] Optional WASM target & stdio MCP server (`mocksmith-mcp`)
 
 ---

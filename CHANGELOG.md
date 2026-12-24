@@ -2,6 +2,19 @@
 
 All notable changes to `mocksmith` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Bijective NIST SP 800-38G FF1 Format-Preserving Encryption (`strategy = "fpe"`):**
+  - Added `mocksmith_core::anonymize::ff1` implementing NIST SP 800-38G FF1 over AES-256 (`aes = "0.8"`) for fixed-width decimal numeric IDs (`6..=36` digits for strings, `6..=18` digits for integers), meeting NIST SP 800-38G Rev 1 minimum domain size ($\ge 10^6$) in $O(1)$ stack memory.
+  - Domain-separated HMAC-SHA256 subkey derivation per namespace wrapped in `Zeroizing`, zero collisions, full Rayon parallelism, and order-independent cross-file joins (with fail-closed punctuation-only `preserve_format` support).
+  - Supported in `[columns."..."]` and `[namespaces.<name>]` in `policy.toml` (`version = 1`), with `Policy::requires_salt()` enforcement across CLI, Python, and Node bindings.
+- **Privacy-Gated Distribution-Preserving Synthesis (`--distribution`, `--distribution-from`):**
+  - Added `EmpiricalCdf` (21-knot piecewise-linear Type-7 CDF), `NumericQuantiles` (`p05`/`p25`/`p50`/`p75`/`p95`), `WeightedCategory`, and `DistributionMode` (`auto` | `empirical` | `uniform`) in `mocksmith-core`.
+  - Column-name-seeded deterministic Algorithm R reservoir sampling (`MAX_RESERVOIR_SAMPLES = 10_000`) immune to column reordering; strict privacy gate suppressing quantiles, CDFs, and categorical weights on PII columns and `< 10`-row samples.
+  - Constraint-respecting bounded inverse-CDF sampling (`min`/`max`/`exclusive_*`/`multiple_of`/`decimal_scale`) and weighted categorical/boolean/string-length synthesis under `Profile::Realistic`.
+  - Added `--distribution auto|empirical|uniform` and `--distribution-from <PATH|->` to `mocksmith generate`, plus `distribution` option and optional `quantiles` on `ColumnStats` in Python and Node.js bindings.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

@@ -151,7 +151,7 @@ Sampling from a finite dictionary (e.g., 500 first names × 500 last names) via 
 * **High-entropy formats (`uuid`, 64/128-bit tokens, suffixed emails like `maya.lin.7f3a@example.org`):** Birthday-bound collision probability is negligible in $O(1)$ memory.
 * **Finite/low-cardinality domains or strict primary keys:** `unique = true` / primary-key columns require either:
   * **Verify-and-repair (`--verify-unique`, default for declared PK/unique columns):** Tracks seen output hashes in memory ($O(n)$ memory, sequential or partitioned) and increments a deterministic collision counter on collision.
-  * **Bijective format-preserving encryption (FF1-style):** Planned for fixed-width numeric IDs where $O(1)$ memory and strict injectivity are both required.
+  * **Bijective format-preserving encryption (`strategy = "fpe"`, NIST SP 800-38G FF1-AES256):** Strictly bijective permutation over fixed-width base-10 numeric IDs (`6..=36` digits for strings, `6..=18` digits for integers; domain $\ge 10^6$ per SP 800-38G Rev 1) with domain-separated per-namespace HMAC-SHA256 subkeys, $O(1)$ memory, zero collisions, and order-independent cross-file joins.
 
 ---
 
@@ -159,7 +159,7 @@ Sampling from a finite dictionary (e.g., 500 first names × 500 last names) via 
 
 `mocksmith` is a **local developer and data-engineering utility**, not a turnkey legal compliance certification. Users and agents must understand these security boundaries:
 
-1. **Salt entropy & dictionary attacks:** HMAC pseudonymization is only non-reversible if the secret salt is high-entropy and kept strictly secret. Small input domains (SSNs, phone numbers, dates of birth, common names) are trivially enumerable by anyone who obtains the salt.
+1. **Salt entropy, dictionary attacks & FF1 reversibility:** HMAC pseudonymization and FF1 FPE are only secure if the secret salt is high-entropy and kept strictly secret. Small input domains (SSNs, phone numbers, dates of birth, common names, 6-digit numeric IDs) are enumerable by anyone who obtains the salt. Furthermore, **FF1 is a keyed reversible block cipher (PRP)**—anyone holding the salt can invert it (though `mocksmith` intentionally exposes encryption only and no decryption CLI/API). Destroy the salt after anonymization if irreversibility is required.
    * `mocksmith anonymize` enforces a minimum salt length of **32 random bytes** (erroring or requiring `--allow-weak-salt` for shorter values) and supports `--salt-file` alongside `--salt-env` so secrets never enter shell history.
 2. **`--auto` is best-effort, never a hard guarantee:** Automatic PII detection relies on column-name heuristics and value regex/checksum patterns. Free-text columns, custom IDs, rare international formats, and subtle quasi-identifiers can be missed.
    * Production sanitization **must** use a human-reviewed `policy.toml`.
