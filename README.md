@@ -3,13 +3,13 @@
 **Schema-driven synthetic data generator & referentially-consistent dataset anonymizer in Rust — built for applications, CLIs, and AI agents.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Version: v0.4.0](https://img.shields.io/badge/version-v0.4.0-brightgreen.svg)](CHANGELOG.md)
+[![Version: v0.5.0](https://img.shields.io/badge/version-v0.5.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml/badge.svg)](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml)
 
 `mocksmith` is a pure-Rust library, standalone CLI, and native Python/Node.js toolkit that solves two related problems with one unified schema engine:
 
-1. **Generate realistic, schema-compliant mock data** from JSON Schema, OpenAPI 3.0/3.1 (JSON/YAML), SQL DDL (Generic/PostgreSQL/MySQL/SQLite), or inferred sample files — deterministically, in milliseconds, with an `--profile edge-cases` suite for boundary testing.
-2. **Inspect and anonymize real datasets** (CSV, JSON, JSONL; Parquet planned) into safer, realistic synthetic mirrors **without breaking formats or cross-file joins**, using keyed HMAC-SHA256 pseudonymization.
+1. **Generate realistic, schema-compliant mock data** from JSON Schema, OpenAPI 3.0/3.1 (JSON/YAML), SQL DDL (Generic/PostgreSQL/MySQL/SQLite), or inferred sample files (CSV/JSON/JSONL/Parquet) — deterministically, in milliseconds, with privacy-gated empirical distribution preservation (`--distribution`, `--distribution-from`) and an `--profile edge-cases` suite for boundary testing.
+2. **Inspect and anonymize real datasets** (CSV, JSON, JSONL, and Apache Parquet) into safer, realistic synthetic mirrors **without breaking formats or cross-file joins**, using keyed HMAC-SHA256 pseudonymization and bijective NIST SP 800-38G FF1-AES256 format-preserving encryption (`strategy = "fpe"`).
 
 ---
 
@@ -36,6 +36,17 @@ maturin develop --release
 cd bindings/node
 npm ci
 npm run build
+```
+
+### Stdio MCP Server (`crates/mocksmith-mcp`)
+```bash
+cargo install --path crates/mocksmith-mcp
+mocksmith-mcp --allow-dir ./schemas --allow-write-dir ./fixtures
+```
+
+### WebAssembly (`bindings/wasm`)
+```bash
+cargo check --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown
 ```
 
 ### AI Agent Skill

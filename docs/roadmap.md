@@ -58,13 +58,13 @@
 
 ---
 
-## Phase 3B — Analytics, Parquet & Advanced Synthesis (`v0.5.0`)
+## Phase 3B — Analytics, Parquet & Advanced Synthesis (`v0.5.0`) *(Done)*
 **Goal:** Analytics pipeline support and privacy-hardened synthesis.
 
 - [x] Feature-gated `parquet` support (Apache Arrow batch streaming)
 - [x] Distribution-preserving synthesis (empirical quantiles & categorical weights from `InferenceStats`)
 - [x] Bijective FF1-style format-preserving encryption for fixed-width numeric IDs
-- [ ] Optional WASM target & stdio MCP server (`mocksmith-mcp`)
+- [x] Optional WASM target (`parallel` feature gate + `bindings/wasm`) & stdio MCP server (`crates/mocksmith-mcp`)
 
 ---
 

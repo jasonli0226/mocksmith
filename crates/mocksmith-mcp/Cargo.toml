@@ -1,0 +1,31 @@
+[package]
+name = "mocksmith-mcp"
+description = "Stdio JSON-RPC 2.0 Model Context Protocol (MCP) server for mocksmith."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["mock-data", "synthetic-data", "mcp", "ai-agents", "pii"]
+categories = ["command-line-utilities", "development-tools::testing"]
+
+[[bin]]
+name = "mocksmith-mcp"
+path = "src/main.rs"
+
+[features]
+default = ["parquet"]
+parquet = ["mocksmith-core/parquet"]
+
+[dependencies]
+clap.workspace = true
+indexmap.workspace = true
+mocksmith-core = { path = "../mocksmith-core" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

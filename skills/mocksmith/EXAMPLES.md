@@ -124,3 +124,44 @@ const anon = new Anonymizer(policyToml, { salt, verifyUnique: true })
 const safeUsers = anon.anonymizeRecords('users', usersRows).records
 const safeOrders = anon.anonymizeRecords('orders', ordersRows).records
 ```
+
+## 7. Parquet Streaming + Empirical Synthesis + FF1 Anonymization
+```bash
+# Generate 1,000 zstd-compressed Parquet rows matching an empirical sample distribution
+mocksmith generate \
+  --schema schemas/invoice.schema.json \
+  --distribution-from samples/prod_invoices.parquet \
+  --distribution empirical \
+  --rows 1000 \
+  --format parquet \
+  --parquet-compression zstd \
+  --validate \
+  --output fixtures/invoices.parquet \
+  --report json
+
+# Anonymize Parquet -> Parquet using bijective FF1 FPE for fixed-width account IDs
+mocksmith anonymize fixtures/invoices.parquet \
+  --alias invoices=fixtures/invoices.parquet \
+  --policy fpe_policy.toml \
+  --salt-file /run/secrets/mocksmith_salt \
+  --format parquet \
+  --parquet-compression gzip \
+  --output safe/invoices.parquet \
+  --report json
+```
+
+## 8. Stdio MCP Server Configuration
+```json
+{
+  "mcpServers": {
+    "mocksmith": {
+      "command": "mocksmith-mcp",
+      "args": [
+        "--allow-dir", "./schemas",
+        "--allow-write-dir", "./tests/fixtures",
+        "--max-rows", "10000"
+      ]
+    }
+  }
+}
+```

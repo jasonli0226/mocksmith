@@ -12,7 +12,8 @@ keywords = ["mock-data", "synthetic-data", "anonymizer", "json-schema", "pii"]
 categories = ["development-tools::testing", "encoding", "parser-implementations"]
 
 [features]
-default = []
+default = ["parallel"]
+parallel = ["dep:rayon"]
 parquet = ["dep:arrow-array", "dep:arrow-buffer", "dep:arrow-schema", "dep:bytes", "dep:parquet"]
 
 [dependencies]
@@ -28,7 +29,7 @@ jiff.workspace = true
 parquet = { workspace = true, optional = true }
 rand.workspace = true
 rand_chacha.workspace = true
-rayon.workspace = true
+rayon = { workspace = true, optional = true }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -3,14 +3,16 @@ resolver = "3"
 members = [
     "crates/mocksmith-core",
     "crates/mocksmith-cli",
+    "crates/mocksmith-mcp",
 ]
 exclude = [
     "bindings/python",
     "bindings/node",
+    "bindings/wasm",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -27,10 +29,11 @@ clap = { version = "4", features = ["derive"] }
 csv = "1"
 hmac = "0.12"
 indexmap = { version = "2", features = ["serde"] }
-jiff = "0.2"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+libc = "0.2"
 parquet = { version = "54", default-features = false, features = ["arrow", "snap", "zstd", "flate2"] }
-rand = "0.9"
-rand_chacha = "0.9"
+rand = { version = "0.9", default-features = false, features = ["small_rng", "std"] }
+rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 rayon = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

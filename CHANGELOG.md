@@ -2,11 +2,17 @@
 
 All notable changes to `mocksmith` are documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-25
 
 ### Added
+- **WASM Compatibility & Pure-Compute `bindings/wasm` (`parallel` feature gate):**
+  - Gated `rayon` behind the `parallel` Cargo feature (default on) in `mocksmith-core` and pinned WASM-safe features for `jiff`, `rand`, and `rand_chacha`, verified cleanly against `wasm32-unknown-unknown` with `--no-default-features` in CI.
+  - Added optional `bindings/wasm` (`mocksmith-wasm`, `wasm-bindgen`, excluded from root workspace) exposing pure in-memory `version`, `generate`, `generateRelational`, `generateSql`, `inspect`, `emitPolicy`, `validate`, and `WasmAnonymizer`.
+- **Stdio JSON-RPC 2.0 MCP Server (`crates/mocksmith-mcp`):**
+  - Added synchronous `mocksmith-mcp` binary exposing `inspect_dataset`, `emit_policy`, `generate_fixtures`, and `validate_dataset` over newline-delimited JSON-RPC 2.0 (`stdin`/`stdout`, diagnostics on `stderr`, zero secret salt inputs).
+  - Enforces fail-closed canonical directory allowlists (`--allow-dir`, `--allow-write-dir` — default empty) with Unix `O_NOFOLLOW` open-handle verification (and symlink metadata checks on non-Unix platforms), sibling temp-file atomic writes, and fail-fast startup caps (`--max-rows` up to `100_000`, `--max-inline-bytes` up to `4_194_304`, `--max-input-bytes` default 32 MiB up to 256 MiB).
 - **Feature-Gated Apache Arrow / Parquet Batch Streaming (`parquet` feature):**
-  - Added `mocksmith_core::io::parquet` (`ParquetRecordReader`, `ParquetRecordWriter`, `model_to_arrow_schema`, `derive_output_arrow_schema`, `infer_arrow_schema_from_records`, `infer_from_parquet`) backed by `arrow-array`/`arrow-buffer`/`arrow-schema`/`parquet` v54 (opt-in in `mocksmith-core`, enabled by default in `mocksmith-cli`).
+  - Added `mocksmith_core::io::parquet` (`ParquetRecordReader`, `ParquetRecordWriter`, `model_to_arrow_schema`, `derive_output_arrow_schema`, `infer_arrow_schema_from_records`, `infer_from_parquet`) backed by `arrow-array`/`arrow-buffer`/`arrow-schema`/`parquet` v54 (opt-in in `mocksmith-core`, enabled by default in `mocksmith-cli` and `mocksmith-mcp`).
   - Added byte-level `PAR1` magic-header & `.parquet` detection across `generate`, `inspect`, `validate`, and `anonymize` (including extensionless `PAR1` files, `stdin` up to 256 MiB, multi-table SQL `--out-dir` atomic `.parquet` writes, Parquet-to-Parquet schema derivation with `on_parse_error = "redact"` widening and fail-closed Arrow `List` nested-rule rejection, and CSV/JSON/JSONL-to-Parquet conversion).
   - Added `--parquet-compression snappy|zstd|gzip|none` and `--parquet-row-group-size` (`1..=1_048_576`, default `65_536`) to `generate` and `anonymize`; builds with `--no-default-features` parse flags uniformly and fail cleanly with exit code `2`.
 - **Bijective NIST SP 800-38G FF1 Format-Preserving Encryption (`strategy = "fpe"`):**
