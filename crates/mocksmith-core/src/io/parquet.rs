@@ -1081,7 +1081,13 @@ mod enabled {
             DataType::Time64(TimeUnit::Microsecond) => {
                 let us =
                     downcast_arrow::<Time64MicrosecondArray>(arr, col, record_index)?.value(row);
-                Ok(Value::String(format_time_ns(us * 1_000)))
+                let ns = us
+                    .checked_mul(1_000)
+                    .ok_or_else(|| MocksmithError::DataParse {
+                        record_index,
+                        message: format!("out-of-range Parquet Time64 value in column '{col}'"),
+                    })?;
+                Ok(Value::String(format_time_ns(ns)))
             }
             DataType::Time64(TimeUnit::Nanosecond) => {
                 let ns =
