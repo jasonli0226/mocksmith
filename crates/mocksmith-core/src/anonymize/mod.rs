@@ -3,6 +3,7 @@ pub mod ff1;
 pub mod policy;
 pub mod transforms;
 
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -141,6 +142,7 @@ impl Anonymizer {
         let mut rows_processed = 0u64;
         let mut record_offset = 0usize;
 
+        #[cfg(feature = "parallel")]
         let thread_pool = match self.options.jobs {
             Some(j) if j > 1 => Some(
                 rayon::ThreadPoolBuilder::new()
@@ -172,6 +174,7 @@ impl Anonymizer {
                 transform_record_stateless(policy, salt, alias, record_index, rec, verify_unique)
             };
 
+            #[cfg(feature = "parallel")]
             let batch_results: Vec<Result<BatchRow>> =
                 if self.options.jobs == Some(1) || batch_len < 16 {
                     batch.into_iter().enumerate().map(transform_one).collect()
@@ -190,6 +193,10 @@ impl Anonymizer {
                         .map(transform_one)
                         .collect()
                 };
+
+            #[cfg(not(feature = "parallel"))]
+            let batch_results: Vec<Result<BatchRow>> =
+                batch.into_iter().enumerate().map(transform_one).collect();
 
             // Report the lowest failing record_index deterministically regardless of `--jobs`.
             let mut intermediate = Vec::with_capacity(batch_len);
