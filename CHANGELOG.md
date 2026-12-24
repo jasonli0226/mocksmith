@@ -2,6 +2,22 @@
 
 All notable changes to `mocksmith` are documented in this file.
 
+## [0.5.1] - 2026-12-25
+
+### Fixed & Hardened
+- **MCP Windows Sandbox (`mocksmith-mcp`, #17):** Added `#[cfg(windows)]` `FILE_FLAG_OPEN_REPARSE_POINT` open-handle verification in `PathSandbox::open_regular_nofollow`, eliminating the symlink check-to-open TOCTOU window on Windows alongside Unix `O_NOFOLLOW`.
+- **Parquet Precision & Downcast Safety (`mocksmith-core`, #13, #14):**
+  - Preserved microsecond and nanosecond fractional precision when formatting `Time64` values on read (`format_time_ns`).
+  - Failed closed on `Date64` under `strategy = "keep"` (preventing silent non-midnight millisecond truncation to `Date32`).
+  - Replaced all guarded `.unwrap()` / `.expect()` Arrow array downcasts in `io/parquet.rs` with fallible `downcast_arrow` helpers returning `MocksmithError::DataParse`.
+- **Typed Byte-Limit Error & UTF-8 Offset Detail (`mocksmith-core`, `mocksmith-mcp`, #12, #18):**
+  - Added typed `MocksmithError::ByteLimitExceeded { limit }` backed by an `AtomicBool` flag + `ByteLimitIoError` in `LimitedWriter` and `ParquetRecordWriter`, eliminating fragile substring matching in Parquet and MCP inline cap mapping.
+  - Preserved privacy-safe `Utf8Error` byte-offset diagnostics in `mocksmith-mcp`'s `read_bounded_utf8`.
+- **Privacy & Dry-Run Clarity (`mocksmith-core`, `mocksmith-cli`, bindings, docs, #9, #10, #11):**
+  - Removed `Serialize`/`Deserialize` from `GenerationHints` and `WeightedCategory` to prevent accidental serialization of non-PII categorical sample labels.
+  - Distinguished `bijective: bool` (`fpe`) from active `CollisionGuard` `unique: bool` (`pseudonymize`) on `ColumnPlan` across core, CLI `--dry-run`, Python, Node.js, and WASM bindings.
+  - Documented integer FPE JSON/Parquet wire leading-zero behavior in `docs/cli-spec.md`.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
