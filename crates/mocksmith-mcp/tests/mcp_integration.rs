@@ -62,6 +62,8 @@ fn startup_rejects_out_of_range_caps_and_invalid_allow_dirs_with_exit_2() {
         vec!["--max-rows", "100001"],
         vec!["--max-inline-bytes", "0"],
         vec!["--max-inline-bytes", "4194305"],
+        vec!["--max-input-bytes", "0"],
+        vec!["--max-input-bytes", "268435457"],
         vec!["--allow-dir", "/nonexistent-mocksmith-mcp-dir-999999"],
         vec!["--allow-write-dir", "/nonexistent-mocksmith-mcp-dir-999999"],
     ] {
@@ -360,6 +362,9 @@ fn sandbox_blocks_traversal_symlinks_disabled_writes_and_caps() {
     let secret_file = outside.join("secret.csv");
     std::fs::write(&secret_file, "email\nsecret@outside.corp\n").unwrap();
 
+    let big_file = allowed.join("big.csv");
+    std::fs::write(&big_file, format!("val\n{}\n", "a".repeat(512))).unwrap();
+
     // Symlink inside --allow-dir pointing outside
     #[cfg(unix)]
     let escape_link = {
@@ -376,6 +381,8 @@ fn sandbox_blocks_traversal_symlinks_disabled_writes_and_caps() {
         "10",
         "--max-inline-bytes",
         "128",
+        "--max-input-bytes",
+        "256",
     ]);
 
     // 1. ../ traversal denied
@@ -472,6 +479,24 @@ fn sandbox_blocks_traversal_symlinks_disabled_writes_and_caps() {
         }
     }));
     assert_eq!(res_pq["result"]["isError"], true);
+
+    // 7. Oversized allowlisted text file rejected by --max-input-bytes
+    let res_big = client.request(json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "inspect_dataset",
+            "arguments": { "path": big_file.to_str().unwrap() }
+        }
+    }));
+    assert_eq!(res_big["result"]["isError"], true);
+    assert!(
+        res_big["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("--max-input-bytes")
+    );
 
     client.shutdown();
 }

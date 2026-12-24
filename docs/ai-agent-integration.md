@@ -102,10 +102,11 @@ mocksmith-mcp \
 ```
 
 **Fail-Closed Security Defaults:**
-- `--allow-dir <DIR>` (repeatable): defaults to **empty** (all filesystem reads denied; only inline content works). Reads use canonical parent verification + Unix `O_NOFOLLOW` open-handle checks to prevent symlink/TOCTOU escapes.
+- `--allow-dir <DIR>` (repeatable): defaults to **empty** (all filesystem reads denied; only inline content works). Reads use canonical parent verification plus Unix `O_NOFOLLOW` open-handle checks (with symlink metadata checks on non-Unix platforms) to prevent symlink escapes.
 - `--allow-write-dir <DIR>` (repeatable): defaults to **empty** (read-only mode; all file writes denied). Writes stage into sibling temp files inside the verified directory and persist atomically.
 - `--max-rows <N>`: default `10_000`, hard ceiling `100_000` (out-of-range values exit `2` at startup).
 - `--max-inline-bytes <N>`: default `262_144` (256 KiB), hard ceiling `4_194_304` (4 MiB; out-of-range values exit `2` at startup).
+- `--max-input-bytes <N>`: default `33_554_432` (32 MiB), hard ceiling `268_435_456` (256 MiB; out-of-range values exit `2` at startup) capping allowlisted text file reads (Parquet streams in bounded batches).
 - **Zero secrets in LLM context:** `mocksmith-mcp` intentionally omits salted anonymization so secret salts never pass through tool arguments or model transcripts.
 
 **Exposed MCP Tools:**

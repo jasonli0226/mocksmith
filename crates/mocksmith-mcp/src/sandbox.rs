@@ -51,15 +51,21 @@ impl StagedWrite {
 pub struct PathSandbox {
     read_roots: Vec<PathBuf>,
     write_roots: Vec<PathBuf>,
+    max_input_bytes: usize,
 }
 
 impl PathSandbox {
-    pub fn new(read_dirs: &[PathBuf], write_dirs: &[PathBuf]) -> Result<Self, String> {
+    pub fn new(
+        read_dirs: &[PathBuf],
+        write_dirs: &[PathBuf],
+        max_input_bytes: usize,
+    ) -> Result<Self, String> {
         let read_roots = canonicalize_roots(read_dirs, "--allow-dir")?;
         let write_roots = canonicalize_roots(write_dirs, "--allow-write-dir")?;
         Ok(Self {
             read_roots,
             write_roots,
+            max_input_bytes,
         })
     }
 
@@ -147,10 +153,7 @@ impl PathSandbox {
                 path: canon_path,
             })
         } else {
-            let mut content = String::new();
-            file.read_to_string(&mut content).map_err(|e| {
-                format!("failed to read '{}' as UTF-8 text: {e}", raw_path.display())
-            })?;
+            let content = read_bounded_utf8(file, self.max_input_bytes, raw_path)?;
             Ok(OpenedInput::Text {
                 content,
                 path: canon_path,
@@ -158,12 +161,11 @@ impl PathSandbox {
         }
     }
 
-    /// Read a verified UTF-8 text file directly from an `O_NOFOLLOW`-checked file descriptor.
+    /// Read a verified UTF-8 text file directly from an `O_NOFOLLOW`-checked file descriptor,
+    /// enforcing `max_input_bytes` at allocation/read time.
     pub fn read_allowed_text(&self, raw_path: &Path) -> Result<(String, PathBuf), String> {
-        let (mut file, canon_path) = self.open_allowed_read(raw_path)?;
-        let mut content = String::new();
-        file.read_to_string(&mut content)
-            .map_err(|e| format!("failed to read '{}' as UTF-8 text: {e}", raw_path.display()))?;
+        let (file, canon_path) = self.open_allowed_read(raw_path)?;
+        let content = read_bounded_utf8(file, self.max_input_bytes, raw_path)?;
         Ok((content, canon_path))
     }
 
@@ -332,6 +334,26 @@ impl PathSandbox {
         }
         Ok(canon_final)
     }
+}
+
+fn read_bounded_utf8(mut file: File, limit: usize, raw_path: &Path) -> Result<String, String> {
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read '{}': {e}", raw_path.display()))?;
+    if buf.len() > limit {
+        return Err(format!(
+            "input file '{}' exceeds --max-input-bytes limit ({limit} bytes)",
+            raw_path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|_| {
+        format!(
+            "failed to read '{}' as UTF-8 text: invalid UTF-8 byte sequence",
+            raw_path.display()
+        )
+    })
 }
 
 fn canonicalize_roots(dirs: &[PathBuf], flag: &str) -> Result<Vec<PathBuf>, String> {

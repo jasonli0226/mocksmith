@@ -105,18 +105,27 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 
 /// Run the synchronous newline-delimited JSON-RPC 2.0 MCP server loop until EOF.
 pub fn run_stdio_loop<R: BufRead, W: Write>(
+    reader: R,
+    writer: W,
+    config: &ServerConfig,
+) -> std::io::Result<()> {
+    run_stdio_loop_with_limit(reader, writer, config, MAX_REQUEST_LINE_BYTES)
+}
+
+fn run_stdio_loop_with_limit<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
     config: &ServerConfig,
+    line_limit: usize,
 ) -> std::io::Result<()> {
     loop {
-        let line = match read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES) {
+        let line = match read_bounded_line(&mut reader, line_limit) {
             Ok(LineRead::Eof) => break,
             Ok(LineRead::TooLong) => {
                 let err = jsonrpc_error(
                     Value::Null,
                     JSONRPC_INVALID_REQUEST,
-                    format!("JSON-RPC message exceeds {MAX_REQUEST_LINE_BYTES} byte limit"),
+                    format!("JSON-RPC message exceeds {line_limit} byte limit"),
                 );
                 write_json_line(&mut writer, &err)?;
                 continue;
@@ -183,6 +192,15 @@ pub fn handle_line(line: &str, config: &ServerConfig) -> Option<Value> {
 
     // Notifications omit `id` and never receive a JSON-RPC response.
     let id = req.id?;
+
+    // JSON-RPC 2.0 §4: `id` must be a string, number, or null (never object/array/bool).
+    if !matches!(id, Value::String(_) | Value::Number(_) | Value::Null) {
+        return Some(jsonrpc_error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "JSON-RPC 'id' must be a string, number, or null",
+        ));
+    }
 
     match req.method.as_str() {
         "initialize" => {
@@ -270,5 +288,59 @@ pub fn handle_line(line: &str, config: &ServerConfig) -> Option<Value> {
             JSONRPC_METHOD_NOT_FOUND,
             format!("method not found: '{other}'"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+    use crate::sandbox::PathSandbox;
+    use crate::tools::{DEFAULT_MAX_INLINE_BYTES, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_ROWS};
+
+    fn test_config() -> ServerConfig {
+        ServerConfig {
+            sandbox: PathSandbox::new(&[], &[], DEFAULT_MAX_INPUT_BYTES).unwrap(),
+            max_rows: DEFAULT_MAX_ROWS,
+            max_inline_bytes: DEFAULT_MAX_INLINE_BYTES,
+        }
+    }
+
+    #[test]
+    fn oversized_line_returns_invalid_request_and_loop_survives_for_next_message() {
+        let cfg = test_config();
+        let huge_line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"pad\":\"{}\"}}",
+            "x".repeat(256)
+        );
+        let next_line = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+        let input = format!("{huge_line}\n{next_line}\n");
+
+        let mut out = Vec::new();
+        run_stdio_loop_with_limit(Cursor::new(input.as_bytes()), &mut out, &cfg, 64).unwrap();
+
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], Value::Null);
+        assert_eq!(lines[0]["error"]["code"], JSONRPC_INVALID_REQUEST);
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["result"], json!({}));
+    }
+
+    #[test]
+    fn rejects_non_scalar_jsonrpc_id_per_spec() {
+        let cfg = test_config();
+        let res = handle_line(
+            r#"{"jsonrpc":"2.0","id":{"bad":true},"method":"ping"}"#,
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(res["error"]["code"], JSONRPC_INVALID_REQUEST);
     }
 }

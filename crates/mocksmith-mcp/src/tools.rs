@@ -36,6 +36,8 @@ pub const DEFAULT_MAX_ROWS: usize = 10_000;
 pub const HARD_MAX_ROWS: usize = 100_000;
 pub const DEFAULT_MAX_INLINE_BYTES: usize = 262_144; // 256 KiB
 pub const HARD_MAX_INLINE_BYTES: usize = 4_194_304; // 4 MiB
+pub const DEFAULT_MAX_INPUT_BYTES: usize = 33_554_432; // 32 MiB
+pub const HARD_MAX_INPUT_BYTES: usize = 268_435_456; // 256 MiB
 
 const DEFAULT_SAMPLE_ROWS: usize = 10_000;
 const HARD_MAX_SAMPLE_ROWS: usize = 100_000;
@@ -832,7 +834,12 @@ fn run_generate_relational(
         let summary = stream_relational(graph, &rel_opts, |table_name, _row_idx, record| {
             if active_table != table_name {
                 if let Some(prev) = active_writer.take() {
-                    total_bytes = total_bytes.saturating_add(prev.finish()?);
+                    let table_bytes = prev.finish()?;
+                    total_bytes = total_bytes.checked_add(table_bytes).ok_or_else(|| {
+                        mocksmith_core::MocksmithError::InvalidArgument(
+                            "total output bytes overflowed u64".to_string(),
+                        )
+                    })?;
                 }
                 validate_safe_output_stem(table_name)?;
                 let dest = out_dir.join(format!("{table_name}.{ext}"));
@@ -886,7 +893,10 @@ fn run_generate_relational(
         .map_err(|e| e.to_string())?;
 
         if let Some(last) = active_writer.take() {
-            total_bytes = total_bytes.saturating_add(last.finish().map_err(|e| e.to_string())?);
+            let last_bytes = last.finish().map_err(|e| e.to_string())?;
+            total_bytes = total_bytes
+                .checked_add(last_bytes)
+                .ok_or_else(|| "total output bytes overflowed u64".to_string())?;
         }
 
         if validate && summary.violation_count > 0 {

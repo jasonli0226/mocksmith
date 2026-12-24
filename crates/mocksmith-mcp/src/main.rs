@@ -10,7 +10,8 @@ use clap::Parser;
 
 use crate::sandbox::PathSandbox;
 use crate::tools::{
-    DEFAULT_MAX_INLINE_BYTES, DEFAULT_MAX_ROWS, HARD_MAX_INLINE_BYTES, HARD_MAX_ROWS, ServerConfig,
+    DEFAULT_MAX_INLINE_BYTES, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_ROWS, HARD_MAX_INLINE_BYTES,
+    HARD_MAX_INPUT_BYTES, HARD_MAX_ROWS, ServerConfig,
 };
 
 #[derive(Debug, Parser)]
@@ -35,6 +36,10 @@ struct Cli {
     /// Maximum inline response payload bytes for generate_fixtures (default: 262144, ceiling: 4194304).
     #[arg(long = "max-inline-bytes", default_value_t = DEFAULT_MAX_INLINE_BYTES)]
     max_inline_bytes: usize,
+
+    /// Maximum bytes read from an allowlisted text file (default: 33554432 = 32 MiB, ceiling: 268435456 = 256 MiB).
+    #[arg(long = "max-input-bytes", default_value_t = DEFAULT_MAX_INPUT_BYTES)]
+    max_input_bytes: usize,
 }
 
 fn build_config(cli: Cli) -> Result<ServerConfig, String> {
@@ -50,7 +55,13 @@ fn build_config(cli: Cli) -> Result<ServerConfig, String> {
             cli.max_inline_bytes
         ));
     }
-    let sandbox = PathSandbox::new(&cli.allow_dirs, &cli.allow_write_dirs)?;
+    if cli.max_input_bytes == 0 || cli.max_input_bytes > HARD_MAX_INPUT_BYTES {
+        return Err(format!(
+            "--max-input-bytes must be between 1 and {HARD_MAX_INPUT_BYTES} (got {})",
+            cli.max_input_bytes
+        ));
+    }
+    let sandbox = PathSandbox::new(&cli.allow_dirs, &cli.allow_write_dirs, cli.max_input_bytes)?;
     Ok(ServerConfig {
         sandbox,
         max_rows: cli.max_rows,
