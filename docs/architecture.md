@@ -100,16 +100,23 @@ Empirical metadata from `inspect` / sample inference lives outside the IR:
 
 ```rust
 pub struct ColumnStats {
-    pub rows_scanned: u64,
+    pub name: String,
+    pub inferred_type: String,
+    pub nullable: bool,
     pub null_count: u64,
     pub null_ratio: f64,
-    pub distinct_ratio: Option<f64>,
-    pub min_num: Option<f64>,
-    pub max_num: Option<f64>,
+    pub distinct_count: u64,
+    pub distinct_ratio: f64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
     pub min_len: Option<usize>,
     pub max_len: Option<usize>,
+    pub quantiles: Option<NumericQuantiles>, // non-PII numeric columns with >= 10 rows only
     pub detected_pii: Option<SemanticKind>,
-    pub pii_confidence: f64,
+    pub pii_class: PiiClass,
+    pub confidence: f64,
+    pub recommended_action: RecommendedAction,
+    pub top_values: Option<Vec<ValueCount>>, // opt-in --show-top-values, non-PII only
 }
 ```
 

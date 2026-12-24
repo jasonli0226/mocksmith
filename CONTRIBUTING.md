@@ -4,12 +4,20 @@ Contributions are welcome! Please read the guidelines below before opening a pul
 
 ## Development Setup
 
-### Rust (`mocksmith-core` & `mocksmith-cli`)
-Requires Rust `1.85+` (Edition 2024):
+### Rust (`mocksmith-core`, `mocksmith-cli`, `mocksmith-mcp`, & `bindings/wasm`)
+Requires Rust `1.85+` (Edition 2024) and the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`):
 ```bash
 cargo fmt --all -- --check
+cargo fmt --manifest-path bindings/wasm/Cargo.toml -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --no-default-features --all-targets -- -D warnings
 cargo test --workspace
+cargo test --workspace --no-default-features
+cargo test -p mocksmith-core --features parquet
+cargo check -p mocksmith-core --no-default-features --target wasm32-unknown-unknown
+cargo check --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown
+cargo clippy --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+cargo test --manifest-path bindings/wasm/Cargo.toml
 ```
 
 ### Python Bindings (`bindings/python`)
