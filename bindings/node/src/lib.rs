@@ -13,9 +13,9 @@ use serde_json::Value;
 
 use mocksmith_core::{
     AnonymizeOptions, Anonymizer as CoreAnonymizer, ColumnPlan as CoreColumnPlan,
-    ColumnStats as CoreColumnStats, DatasetAnonymizeStats, DatasetStats,
+    ColumnStats as CoreColumnStats, DatasetAnonymizeStats, DatasetStats, DistributionMode,
     GenerateOptions as CoreGenerateOptions, Generator, InferOptions, LoadSchemaOptions,
-    MultiTableSqlWriter, OutputFormat, Policy, Profile,
+    MultiTableSqlWriter, NumericQuantiles as CoreNumericQuantiles, OutputFormat, Policy, Profile,
     RelationalGenerateOptions as CoreRelationalGenerateOptions, RelationalRunSummary, Salt,
     SchemaGraph, SchemaInputFormat, SeedSource, SqlDialect, Violation as CoreViolation,
     generate_relational as core_generate_relational, parse_records_for_validation, parsers,
@@ -60,6 +60,27 @@ pub struct ValueCount {
 }
 
 #[napi(object)]
+pub struct NumericQuantiles {
+    pub p05: f64,
+    pub p25: f64,
+    pub p50: f64,
+    pub p75: f64,
+    pub p95: f64,
+}
+
+impl From<&CoreNumericQuantiles> for NumericQuantiles {
+    fn from(q: &CoreNumericQuantiles) -> Self {
+        Self {
+            p05: q.p05,
+            p25: q.p25,
+            p50: q.p50,
+            p75: q.p75,
+            p95: q.p95,
+        }
+    }
+}
+
+#[napi(object)]
 pub struct ColumnStats {
     pub name: String,
     pub inferred_type: String,
@@ -72,6 +93,7 @@ pub struct ColumnStats {
     pub max: Option<f64>,
     pub min_len: Option<i64>,
     pub max_len: Option<i64>,
+    pub quantiles: Option<NumericQuantiles>,
     pub detected_pii: Option<String>,
     pub pii_class: String,
     pub confidence: f64,
@@ -101,6 +123,7 @@ impl From<&CoreColumnStats> for ColumnStats {
             max: c.max,
             min_len: c.min_len.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             max_len: c.max_len.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            quantiles: c.quantiles.as_ref().map(NumericQuantiles::from),
             detected_pii: c.detected_pii.map(|s| s.as_str().to_string()),
             pii_class,
             confidence: c.confidence,
@@ -240,6 +263,7 @@ pub struct GenerateOptions {
     pub max_rows: Option<f64>,
     pub seed: Option<Either<f64, BigInt>>,
     pub profile: Option<String>,
+    pub distribution: Option<String>,
     pub validate: Option<bool>,
 }
 
@@ -360,6 +384,17 @@ fn parse_profile(s: &str) -> Result<Profile> {
     }
 }
 
+fn parse_distribution(s: &str) -> Result<DistributionMode> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(DistributionMode::Auto),
+        "empirical" => Ok(DistributionMode::Empirical),
+        "uniform" => Ok(DistributionMode::Uniform),
+        _ => Err(invalid_arg(format!(
+            "unsupported distribution '{s}'; expected 'auto', 'empirical', or 'uniform'"
+        ))),
+    }
+}
+
 fn parse_dialect(s: &str) -> Result<SqlDialect> {
     match s.to_ascii_lowercase().as_str() {
         "generic" => Ok(SqlDialect::Generic),
@@ -444,9 +479,9 @@ fn build_core_anonymizer(
         }
         None => None,
     };
-    if policy.uses_pseudonymize() && salt.is_none() {
+    if policy.requires_salt() && salt.is_none() {
         return Err(mocksmith_core::MocksmithError::Policy(
-            "policy uses 'pseudonymize', which requires a secret salt (>= 32 high-entropy bytes)"
+            "policy uses 'pseudonymize' or 'fpe', which requires a secret salt (>= 32 high-entropy bytes)"
                 .to_string(),
         ));
     }
@@ -471,10 +506,12 @@ pub fn generate(env: Env, schema: String, options: Option<GenerateOptions>) -> R
         max_rows: None,
         seed: None,
         profile: None,
+        distribution: None,
         validate: None,
     });
     let fmt = parse_schema_type(opts.schema_type.as_deref().unwrap_or("auto"), true)?;
     let prof = parse_profile(opts.profile.as_deref().unwrap_or("realistic"))?;
+    let dist_mode = parse_distribution(opts.distribution.as_deref().unwrap_or("auto"))?;
     let rows_opt = match opts.rows {
         Some(n) => Some(extract_usize(n, "rows")?),
         None => None,
@@ -501,9 +538,27 @@ pub fn generate(env: Env, schema: String, options: Option<GenerateOptions>) -> R
 
     let mut gen_opts = CoreGenerateOptions::default()
         .seed_source(SeedSource::Seeded(seed))
-        .profile(prof);
+        .profile(prof)
+        .distribution(dist_mode);
     if let Some(stats) = &loaded.stats {
-        gen_opts = gen_opts.hints(stats.to_generation_hints());
+        let hints = stats.to_generation_hints();
+        if dist_mode == DistributionMode::Empirical
+            && loaded
+                .graph
+                .root()
+                .map(|m| hints.matched_columns_for(m))
+                .unwrap_or(0)
+                == 0
+        {
+            return Err(invalid_arg(
+                "distribution 'empirical' found zero matching non-PII empirical hints",
+            ));
+        }
+        gen_opts = gen_opts.hints(hints);
+    } else if dist_mode == DistributionMode::Empirical {
+        return Err(invalid_arg(
+            "distribution 'empirical' requires a sample dataset input (CSV, JSON, or JSONL)",
+        ));
     }
 
     let mut generator = Generator::new(loaded.graph.clone(), gen_opts).map_err(map_core_err)?;
@@ -580,6 +635,7 @@ pub fn generate_relational(
         max_total_rows,
         target_table: opts.target_table,
         validate: do_validate,
+        ..Default::default()
     };
     let dataset = core_generate_relational(&parsed.graph, &rel_opts).map_err(map_core_err)?;
     if do_validate && dataset.summary.violation_count > 0 {
@@ -649,6 +705,7 @@ pub fn generate_sql(
         max_total_rows,
         target_table: opts.target_table,
         validate: do_validate,
+        ..Default::default()
     };
 
     let mut buf = Vec::<u8>::new();

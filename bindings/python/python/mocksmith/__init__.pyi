@@ -27,6 +27,13 @@ class ValueCount(TypedDict):
     value: str
     count: int
 
+class NumericQuantiles(TypedDict):
+    p05: float
+    p25: float
+    p50: float
+    p75: float
+    p95: float
+
 class _ColumnStatsRequired(TypedDict):
     name: str
     inferred_type: str
@@ -45,6 +52,7 @@ class ColumnStats(_ColumnStatsRequired, total=False):
     max: float
     min_len: int
     max_len: int
+    quantiles: NumericQuantiles
     top_values: list[ValueCount]
 
 class InspectResult(TypedDict):
@@ -116,6 +124,7 @@ SchemaType = Literal["auto", "json-schema", "openapi", "sql", "csv", "json", "js
 ValidateSchemaType = Literal["auto", "json-schema", "openapi"]
 DataFormat = Literal["auto", "csv", "json", "jsonl"]
 Profile = Literal["realistic", "edge-cases", "minimal"]
+DistributionMode = Literal["auto", "empirical", "uniform"]
 SqlDialect = Literal["generic", "postgres", "mysql", "sqlite"]
 
 class Anonymizer:
@@ -154,6 +163,7 @@ def generate(
     max_rows: int = 1_000_000,
     seed: int = 42,
     profile: Profile = "realistic",
+    distribution: DistributionMode = "auto",
     validate: bool = False,
 ) -> list[dict[str, Any]]: ...
 

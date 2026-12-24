@@ -14,6 +14,13 @@ export interface ValueCount {
   value: string
   count: number
 }
+export interface NumericQuantiles {
+  p05: number
+  p25: number
+  p50: number
+  p75: number
+  p95: number
+}
 export interface ColumnStats {
   name: string
   inferredType: string
@@ -26,6 +33,7 @@ export interface ColumnStats {
   max?: number
   minLen?: number
   maxLen?: number
+  quantiles?: NumericQuantiles
   detectedPii?: string
   piiClass: string
   confidence: number
@@ -87,6 +95,7 @@ export interface GenerateOptions {
   maxRows?: number
   seed?: number | bigint
   profile?: string
+  distribution?: string
   validate?: boolean
 }
 export interface RelationalGenerateOptions {

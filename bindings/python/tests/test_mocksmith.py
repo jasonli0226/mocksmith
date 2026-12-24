@@ -358,3 +358,59 @@ def test_one_shot_anonymize_auto_mode_and_mutual_exclusion() -> None:
     note_col = next(c for c in null_stats["columns"] if c["name"] == "note")
     assert last_name_col["null_count"] == 0
     assert note_col["null_count"] == 1
+
+
+def test_fpe_strategy_and_empirical_distribution_modes() -> None:
+    policy = """
+version = 1
+[namespaces.acct]
+columns = ["users.acct"]
+strategy = "fpe"
+width = 9
+preserve_format = true
+[columns."orders.acct"]
+strategy = "fpe"
+namespace = "acct"
+preserve_format = false
+"""
+    # FPE requires salt
+    with pytest.raises(mocksmith.PolicyError):
+        mocksmith.Anonymizer(policy)
+
+    anon = mocksmith.Anonymizer(policy, salt=STRONG_SALT)
+    u = anon.anonymize_records("users", [{"acct": "123-456-789"}])["records"][0]["acct"]
+    o = anon.anonymize_records("orders", [{"acct": "123456789"}])["records"][0]["acct"]
+    assert "".join(c for c in u if c.isdigit()) == o
+    assert o != "123456789"
+
+    # Empirical distribution mode on skewed sample CSV + quantiles in inspect
+    lines = ["amount,tier"]
+    for i in range(100):
+        amt = 10 + (i % 10) if i < 90 else 950
+        tier = "free" if i < 85 else "pro"
+        lines.append(f"{amt},{tier}")
+    csv_sample = "\n".join(lines) + "\n"
+
+    stats = mocksmith.inspect(csv_sample, format="csv")
+    amt_col = next(c for c in stats["columns"] if c["name"] == "amount")
+    assert "quantiles" in amt_col
+    assert amt_col["quantiles"]["p50"] <= 20
+
+    emp = mocksmith.generate(
+        csv_sample, schema_type="csv", rows=300, seed=7, distribution="empirical"
+    )
+    med_emp = sorted(r["amount"] for r in emp)[150]
+    assert med_emp <= 30
+
+    uni = mocksmith.generate(
+        csv_sample, schema_type="csv", rows=300, seed=7, distribution="uniform"
+    )
+    med_uni = sorted(r["amount"] for r in uni)[150]
+    assert med_uni > 300
+
+    with pytest.raises(mocksmith.InvalidArgumentError):
+        mocksmith.generate(
+            '{"type":"object","properties":{"x":{"type":"integer"}}}',
+            distribution="empirical",
+        )
+
