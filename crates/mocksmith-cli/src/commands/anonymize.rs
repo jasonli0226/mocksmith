@@ -867,9 +867,10 @@ fn run_dry_run(
                 .map(|s| format!(" semantic={s}"))
                 .unwrap_or_default();
             let uniq = if cp.unique { " unique=true" } else { "" };
+            let bij = if cp.bijective { " bijective=true" } else { "" };
             rendered.push_str(&format!(
-                "  - {:<24} strategy={:<14}{}{}{}\n",
-                cp.column, cp.strategy, ns, sem, uniq
+                "  - {:<24} strategy={:<14}{}{}{}{}\n",
+                cp.column, cp.strategy, ns, sem, uniq, bij
             ));
         }
 

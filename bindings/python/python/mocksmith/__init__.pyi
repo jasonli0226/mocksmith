@@ -97,6 +97,7 @@ class _ColumnPlanRequired(TypedDict):
     column: str
     strategy: str
     unique: bool
+    bijective: bool
 
 class ColumnPlan(_ColumnPlanRequired, total=False):
     namespace: str

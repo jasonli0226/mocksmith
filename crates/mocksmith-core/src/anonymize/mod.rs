@@ -42,7 +42,10 @@ pub struct ColumnPlan {
     pub namespace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic: Option<String>,
+    /// True when an in-memory `CollisionGuard` is active (`pseudonymize` with `unique = true` or `--verify-unique`).
     pub unique: bool,
+    /// True when the strategy is inherently bijective in O(1) memory (`fpe`).
+    pub bijective: bool,
 }
 
 /// Per-dataset execution statistics returned after streaming anonymization.
@@ -95,6 +98,7 @@ impl Anonymizer {
                     namespace: None,
                     semantic: None,
                     unique: false,
+                    bijective: false,
                 });
                 continue;
             }
@@ -105,6 +109,7 @@ impl Anonymizer {
                 namespace: rule.namespace().map(ToString::to_string),
                 semantic: rule.semantic().map(|s| s.as_str().to_string()),
                 unique: rule.is_unique() || (self.options.verify_unique && rule.is_pseudonymize()),
+                bijective: rule.is_bijective(),
             });
         }
         Ok(plan)

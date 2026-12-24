@@ -262,5 +262,6 @@ pub fn column_plan_to_py(py: Python<'_>, plan: &ColumnPlan) -> PyResult<Py<PyAny
         d.set_item("semantic", sem)?;
     }
     d.set_item("unique", plan.unique)?;
+    d.set_item("bijective", plan.bijective)?;
     Ok(d.into_any().unbind())
 }
