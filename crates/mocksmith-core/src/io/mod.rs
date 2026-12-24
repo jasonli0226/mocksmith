@@ -21,7 +21,10 @@ pub use reader::{
 };
 pub use sql::{MultiTableJsonWriter, MultiTableSqlWriter, SqlInsertWriter, SqlWriterOptions};
 
+use std::fmt;
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,11 +44,30 @@ pub enum OutputFormat {
     Parquet,
 }
 
+/// Typed I/O payload error emitted by [`LimitedWriter`] when `--max-bytes` is exceeded.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ByteLimitIoError {
+    pub(crate) limit: u64,
+}
+
+impl fmt::Display for ByteLimitIoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "output exceeded --max-bytes limit ({} bytes)",
+            self.limit
+        )
+    }
+}
+
+impl std::error::Error for ByteLimitIoError {}
+
 /// Counting wrapper enforcing optional `--max-bytes` limits.
 pub(crate) struct LimitedWriter<W: Write> {
     inner: W,
     written: u64,
     max_bytes: Option<u64>,
+    limit_exceeded: Arc<AtomicBool>,
 }
 
 impl<W: Write> LimitedWriter<W> {
@@ -54,11 +76,17 @@ impl<W: Write> LimitedWriter<W> {
             inner,
             written: 0,
             max_bytes,
+            limit_exceeded: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub(crate) fn bytes_written(&self) -> u64 {
         self.written
+    }
+
+    #[cfg(feature = "parquet")]
+    pub(crate) fn exceeded_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.limit_exceeded)
     }
 }
 
@@ -67,9 +95,10 @@ impl<W: Write> Write for LimitedWriter<W> {
         let next = self.written.saturating_add(buf.len() as u64);
         if let Some(limit) = self.max_bytes {
             if next > limit {
+                self.limit_exceeded.store(true, Ordering::Release);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::FileTooLarge,
-                    format!("output exceeded --max-bytes limit ({limit} bytes)"),
+                    ByteLimitIoError { limit },
                 ));
             }
         }
@@ -187,9 +216,13 @@ pub fn validate_safe_output_stem(name: &str) -> Result<()> {
 }
 
 pub(crate) fn map_limit_err(err: std::io::Error) -> MocksmithError {
-    if err.kind() == std::io::ErrorKind::FileTooLarge {
-        MocksmithError::InvalidArgument(err.to_string())
-    } else {
-        MocksmithError::Io(err)
+    if let Some(limit_err) = err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<ByteLimitIoError>())
+    {
+        return MocksmithError::ByteLimitExceeded {
+            limit: limit_err.limit,
+        };
     }
+    MocksmithError::Io(err)
 }

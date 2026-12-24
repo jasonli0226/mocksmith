@@ -12,6 +12,9 @@ pub enum MocksmithError {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    #[error("output exceeded --max-bytes limit ({limit} bytes)")]
+    ByteLimitExceeded { limit: u64 },
+
     #[error("schema parse error at '{pointer}': {message}")]
     SchemaParse { pointer: String, message: String },
 

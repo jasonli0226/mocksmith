@@ -59,6 +59,7 @@ mod enabled {
     use std::io::Write;
     use std::path::Path;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use arrow_array::array::{
         Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Date64Array, Decimal128Array,
@@ -96,7 +97,7 @@ mod enabled {
     };
     use crate::error::{MocksmithError, Result};
     use crate::generator::Profile;
-    use crate::io::{LimitedWriter, RecordReader, RecordWriter};
+    use crate::io::{ByteLimitIoError, LimitedWriter, RecordReader, RecordWriter};
     use crate::ir::{FieldSchema, FieldType, ModelSchema, SchemaGraph, SemanticKind};
     use crate::parsers::infer::{InferOptions, infer_from_json_records_iter};
     use crate::stats::DatasetStats;
@@ -274,6 +275,8 @@ mod enabled {
         batch_buf: Vec<Value>,
         batch_size: usize,
         rows_flushed: usize,
+        max_bytes: Option<u64>,
+        limit_exceeded: Arc<AtomicBool>,
     }
 
     impl<W: Write + Send + 'static> ParquetRecordWriter<W> {
@@ -294,14 +297,17 @@ mod enabled {
                 .set_max_row_group_size(options.row_group_size)
                 .build();
             let limited = LimitedWriter::new(writer, max_bytes);
+            let limit_exceeded = limited.exceeded_flag();
             let arrow_writer = ArrowWriter::try_new(limited, schema.clone(), Some(props))
-                .map_err(map_parquet_write_err)?;
+                .map_err(|e| map_parquet_write_err(e, &limit_exceeded, max_bytes))?;
             Ok(Self {
                 schema,
                 writer: arrow_writer,
                 batch_buf: Vec::with_capacity(options.batch_size.clamp(1, 1024)),
                 batch_size: options.batch_size.max(1),
                 rows_flushed: 0,
+                max_bytes,
+                limit_exceeded,
             })
         }
 
@@ -310,7 +316,9 @@ mod enabled {
                 return Ok(());
             }
             let batch = build_record_batch(&self.schema, &self.batch_buf, self.rows_flushed)?;
-            self.writer.write(&batch).map_err(map_parquet_write_err)?;
+            self.writer
+                .write(&batch)
+                .map_err(|e| map_parquet_write_err(e, &self.limit_exceeded, self.max_bytes))?;
             self.rows_flushed += self.batch_buf.len();
             self.batch_buf.clear();
             Ok(())
@@ -328,7 +336,12 @@ mod enabled {
 
         fn finish(mut self: Box<Self>) -> Result<u64> {
             self.flush_batch()?;
-            let limited = self.writer.into_inner().map_err(map_parquet_write_err)?;
+            let limit_exceeded = self.limit_exceeded;
+            let max_bytes = self.max_bytes;
+            let limited = self
+                .writer
+                .into_inner()
+                .map_err(|e| map_parquet_write_err(e, &limit_exceeded, max_bytes))?;
             Ok(limited.bytes_written())
         }
     }
@@ -1796,12 +1809,26 @@ mod enabled {
         }
     }
 
-    fn map_parquet_write_err(err: ParquetError) -> MocksmithError {
+    fn map_parquet_write_err(
+        err: ParquetError,
+        limit_exceeded: &AtomicBool,
+        max_bytes: Option<u64>,
+    ) -> MocksmithError {
+        if limit_exceeded.load(Ordering::Acquire) {
+            if let Some(limit) = max_bytes {
+                return MocksmithError::ByteLimitExceeded { limit };
+            }
+        }
         match err {
             ParquetError::External(e) => {
                 if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
-                    if io_err.kind() == std::io::ErrorKind::FileTooLarge {
-                        return MocksmithError::InvalidArgument(io_err.to_string());
+                    if let Some(limit_err) = io_err
+                        .get_ref()
+                        .and_then(|inner| inner.downcast_ref::<ByteLimitIoError>())
+                    {
+                        return MocksmithError::ByteLimitExceeded {
+                            limit: limit_err.limit,
+                        };
                     }
                     return MocksmithError::Io(std::io::Error::new(
                         io_err.kind(),
@@ -1810,14 +1837,9 @@ mod enabled {
                 }
                 MocksmithError::Io(std::io::Error::other(format!("Parquet write error: {e}")))
             }
-            other => {
-                let msg = other.to_string();
-                if msg.contains("--max-bytes") {
-                    MocksmithError::InvalidArgument(msg)
-                } else {
-                    MocksmithError::Io(std::io::Error::other(format!("Parquet write error: {msg}")))
-                }
-            }
+            other => MocksmithError::Io(std::io::Error::other(format!(
+                "Parquet write error: {other}"
+            ))),
         }
     }
 

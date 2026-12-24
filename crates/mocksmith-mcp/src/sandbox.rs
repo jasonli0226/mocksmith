@@ -348,10 +348,11 @@ fn read_bounded_utf8(mut file: File, limit: usize, raw_path: &Path) -> Result<St
             raw_path.display()
         ));
     }
-    String::from_utf8(buf).map_err(|_| {
+    String::from_utf8(buf).map_err(|e| {
         format!(
-            "failed to read '{}' as UTF-8 text: invalid UTF-8 byte sequence",
-            raw_path.display()
+            "failed to read '{}' as UTF-8 text: {}",
+            raw_path.display(),
+            e.utf8_error()
         )
     })
 }

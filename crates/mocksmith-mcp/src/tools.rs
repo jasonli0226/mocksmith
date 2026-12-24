@@ -637,7 +637,7 @@ fn run_generate_single(
         max_bytes,
         &sql_opts,
     )
-    .map_err(|e| map_inline_cap_error(e.to_string(), config.max_inline_bytes))?;
+    .map_err(|e| map_inline_cap_error(e, config.max_inline_bytes))?;
 
     let mut total_violations = 0usize;
     for idx in 0..count {
@@ -647,11 +647,11 @@ fn run_generate_single(
         }
         writer
             .write_record(&rec)
-            .map_err(|e| map_inline_cap_error(e.to_string(), config.max_inline_bytes))?;
+            .map_err(|e| map_inline_cap_error(e, config.max_inline_bytes))?;
     }
     let bytes_written = writer
         .finish()
-        .map_err(|e| map_inline_cap_error(e.to_string(), config.max_inline_bytes))?;
+        .map_err(|e| map_inline_cap_error(e, config.max_inline_bytes))?;
 
     if validate && total_violations > 0 {
         return Err(format!(
@@ -945,7 +945,8 @@ fn run_generate_relational(
                 sql_batch_size,
                 profile,
                 None,
-            )?;
+            )
+            .map_err(|e| e.to_string())?;
             if validate && summary.violation_count > 0 {
                 return Err(format!(
                     "generated relational dataset failed validation with {} violation(s)",
@@ -1085,14 +1086,14 @@ fn run_generate_relational(
         Some(config.max_inline_bytes as u64),
         &sql_opts,
     )
-    .map_err(|e| map_inline_cap_error(e.to_string(), config.max_inline_bytes))?;
+    .map_err(|e| map_inline_cap_error(e, config.max_inline_bytes))?;
     let summary = stream_relational(graph, &rel_opts, |_table, _idx, rec| {
         writer.write_record(rec)
     })
-    .map_err(|e| map_inline_cap_error(e.to_string(), config.max_inline_bytes))?;
+    .map_err(|e| map_inline_cap_error(e, config.max_inline_bytes))?;
     let bytes_written = writer
         .finish()
-        .map_err(|e| map_inline_cap_error(e.to_string(), config.max_inline_bytes))?;
+        .map_err(|e| map_inline_cap_error(e, config.max_inline_bytes))?;
     if validate && summary.violation_count > 0 {
         return Err(format!(
             "generated dataset failed validation with {} violation(s)",
@@ -1128,12 +1129,11 @@ fn write_multi_stream<W: Write>(
     sql_batch_size: usize,
     profile: Profile,
     max_bytes: Option<u64>,
-) -> Result<(u64, mocksmith_core::RelationalRunSummary), String> {
+) -> mocksmith_core::Result<(u64, mocksmith_core::RelationalRunSummary)> {
     match output_format {
         OutputFormat::Sql => {
             let mut sql_writer =
-                MultiTableSqlWriter::new(writer_out, sql_dialect, sql_batch_size, max_bytes)
-                    .map_err(|e| e.to_string())?;
+                MultiTableSqlWriter::new(writer_out, sql_dialect, sql_batch_size, max_bytes)?;
             let mut current = String::new();
             let summary = stream_relational(graph, rel_opts, |table_name, _idx, rec| {
                 if current != table_name {
@@ -1142,14 +1142,12 @@ fn write_multi_stream<W: Write>(
                     current = table_name.to_string();
                 }
                 sql_writer.write_record(rec)
-            })
-            .map_err(|e| e.to_string())?;
-            let bytes = sql_writer.finish().map_err(|e| e.to_string())?;
+            })?;
+            let bytes = sql_writer.finish()?;
             Ok((bytes, summary))
         }
         OutputFormat::Json => {
-            let mut json_writer =
-                MultiTableJsonWriter::new(writer_out, max_bytes).map_err(|e| e.to_string())?;
+            let mut json_writer = MultiTableJsonWriter::new(writer_out, max_bytes)?;
             let mut current = String::new();
             let summary = stream_relational(graph, rel_opts, |table_name, _idx, rec| {
                 if current != table_name {
@@ -1157,12 +1155,13 @@ fn write_multi_stream<W: Write>(
                     current = table_name.to_string();
                 }
                 json_writer.write_record(rec)
-            })
-            .map_err(|e| e.to_string())?;
-            let bytes = json_writer.finish().map_err(|e| e.to_string())?;
+            })?;
+            let bytes = json_writer.finish()?;
             Ok((bytes, summary))
         }
-        _ => Err("unsupported multi-table single-stream format".to_string()),
+        _ => Err(mocksmith_core::MocksmithError::InvalidArgument(
+            "unsupported multi-table single-stream format".to_string(),
+        )),
     }
 }
 
@@ -1508,12 +1507,11 @@ fn format_extension(fmt: OutputFormat) -> &'static str {
     format_name(fmt)
 }
 
-fn map_inline_cap_error(msg: String, cap: usize) -> String {
-    if msg.contains("max-bytes") || msg.contains("exceeds") {
-        format!(
+fn map_inline_cap_error(err: mocksmith_core::MocksmithError, cap: usize) -> String {
+    match err {
+        mocksmith_core::MocksmithError::ByteLimitExceeded { .. } => format!(
             "inline output exceeds --max-inline-bytes limit ({cap} bytes); reduce 'rows' or pass 'output_path' inside an --allow-write-dir"
-        )
-    } else {
-        msg
+        ),
+        other => other.to_string(),
     }
 }

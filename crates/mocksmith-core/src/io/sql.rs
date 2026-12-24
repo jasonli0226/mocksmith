@@ -511,7 +511,10 @@ mod tests {
         )
         .unwrap();
         let err2 = w2.write_record(&good).unwrap_err();
-        assert!(matches!(err2, MocksmithError::InvalidArgument(_)));
+        assert!(matches!(
+            err2,
+            MocksmithError::ByteLimitExceeded { limit: 10 }
+        ));
     }
 
     #[test]

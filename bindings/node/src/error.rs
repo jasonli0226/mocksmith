@@ -20,6 +20,7 @@ pub fn policy_err(msg: impl AsRef<str>) -> Error {
 pub fn map_core_err(err: MocksmithError) -> Error {
     match err {
         MocksmithError::InvalidArgument(msg) => invalid_arg(msg),
+        MocksmithError::ByteLimitExceeded { .. } => invalid_arg(err.to_string()),
         MocksmithError::SchemaParse { .. }
         | MocksmithError::UnsupportedKeyword { .. }
         | MocksmithError::UnresolvedRef { .. }
