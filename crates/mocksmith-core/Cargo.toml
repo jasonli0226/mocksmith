@@ -12,6 +12,7 @@ keywords = ["mock-data", "synthetic-data", "anonymizer", "json-schema", "pii"]
 categories = ["development-tools::testing", "encoding", "parser-implementations"]
 
 [dependencies]
+aes.workspace = true
 csv.workspace = true
 hmac.workspace = true
 indexmap.workspace = true

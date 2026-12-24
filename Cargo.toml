@@ -18,6 +18,7 @@ repository = "https://github.com/jasonli0226/mocksmith"
 authors = ["Jason Li"]
 
 [workspace.dependencies]
+aes = "0.8"
 clap = { version = "4", features = ["derive"] }
 csv = "1"
 hmac = "0.12"
