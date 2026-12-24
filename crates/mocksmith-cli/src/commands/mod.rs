@@ -4,10 +4,14 @@ pub mod inspect;
 pub mod validate;
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use mocksmith_core::{MocksmithError, Result, SchemaInputFormat, SqlDialect, validate_alias};
+use mocksmith_core::{
+    MAX_PARQUET_ROW_GROUP_SIZE, MAX_STDIN_PARQUET_BYTES, MocksmithError, ParquetCompression,
+    ParquetWriteOptions, Result, SchemaInputFormat, SqlDialect, is_parquet_magic, validate_alias,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum CliSchemaType {
@@ -20,6 +24,7 @@ pub enum CliSchemaType {
     Csv,
     Json,
     Jsonl,
+    Parquet,
 }
 
 impl From<CliSchemaType> for SchemaInputFormat {
@@ -32,8 +37,46 @@ impl From<CliSchemaType> for SchemaInputFormat {
             CliSchemaType::Csv => Self::Csv,
             CliSchemaType::Json => Self::Json,
             CliSchemaType::Jsonl => Self::Jsonl,
+            CliSchemaType::Parquet => Self::Parquet,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum CliParquetCompression {
+    #[default]
+    Snappy,
+    Zstd,
+    Gzip,
+    None,
+}
+
+impl From<CliParquetCompression> for ParquetCompression {
+    fn from(value: CliParquetCompression) -> Self {
+        match value {
+            CliParquetCompression::Snappy => Self::Snappy,
+            CliParquetCompression::Zstd => Self::Zstd,
+            CliParquetCompression::Gzip => Self::Gzip,
+            CliParquetCompression::None => Self::None,
+        }
+    }
+}
+
+/// Build and validate [`ParquetWriteOptions`] (exit code 2 on out-of-range row-group size).
+pub fn build_parquet_write_options(
+    compression: CliParquetCompression,
+    row_group_size: usize,
+) -> Result<ParquetWriteOptions> {
+    if row_group_size == 0 || row_group_size > MAX_PARQUET_ROW_GROUP_SIZE {
+        return Err(MocksmithError::InvalidArgument(format!(
+            "--parquet-row-group-size must be between 1 and {MAX_PARQUET_ROW_GROUP_SIZE} (got {row_group_size})"
+        )));
+    }
+    Ok(ParquetWriteOptions {
+        compression: compression.into(),
+        row_group_size,
+        ..ParquetWriteOptions::default()
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -115,17 +158,6 @@ pub fn resolve_input_aliases(
     let mut resolved = Vec::with_capacity(inputs.len());
 
     for input in inputs {
-        if input != "-"
-            && Path::new(input)
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
-        {
-            return Err(MocksmithError::InvalidArgument(format!(
-                "unsupported input '{input}': Parquet support is planned for Phase 3"
-            )));
-        }
-
         let alias = if let Some(explicit) = path_to_alias.get(input) {
             explicit.clone()
         } else if input == "-" {
@@ -156,6 +188,75 @@ pub fn resolve_input_aliases(
     }
 
     Ok(resolved)
+}
+
+/// Byte-level input source preventing binary Parquet streams from hitting UTF-8 text readers.
+#[derive(Debug)]
+pub enum InputSource {
+    File(PathBuf),
+    Stdin(Vec<u8>),
+}
+
+/// Open a CLI input argument (`-` buffers stdin bytes; file paths stay lazy for streaming).
+pub fn open_input_source(path: &str) -> Result<InputSource> {
+    if path == "-" {
+        let mut buf = Vec::new();
+        let mut limited = std::io::stdin().take((MAX_STDIN_PARQUET_BYTES as u64) + 1);
+        limited.read_to_end(&mut buf)?;
+        Ok(InputSource::Stdin(buf))
+    } else {
+        Ok(InputSource::File(PathBuf::from(path)))
+    }
+}
+
+/// Detect whether `source` is a binary Parquet dataset (via explicit format flag, `.parquet`
+/// extension, or `PAR1` 4-byte magic header).
+pub fn is_parquet_source(source: &InputSource, explicit_parquet: bool) -> Result<bool> {
+    if explicit_parquet {
+        return Ok(true);
+    }
+    match source {
+        InputSource::File(p) => {
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
+            {
+                return Ok(true);
+            }
+            let mut f = File::open(p).map_err(|e| {
+                MocksmithError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("failed to read '{}': {e}", p.display()),
+                ))
+            })?;
+            let mut magic = [0u8; 4];
+            let n = f.read(&mut magic)?;
+            Ok(n == 4 && is_parquet_magic(&magic))
+        }
+        InputSource::Stdin(bytes) => Ok(is_parquet_magic(bytes)),
+    }
+}
+
+/// Decode a non-Parquet [`InputSource`] into UTF-8 text.
+pub fn input_source_into_text(source: InputSource) -> Result<(String, Option<PathBuf>)> {
+    match source {
+        InputSource::Stdin(bytes) => {
+            let text = String::from_utf8(bytes).map_err(|_| MocksmithError::DataParse {
+                record_index: 0,
+                message: "stdin input is not valid UTF-8".to_string(),
+            })?;
+            Ok((text, None))
+        }
+        InputSource::File(p) => {
+            let content = std::fs::read_to_string(&p).map_err(|e| {
+                MocksmithError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("failed to read '{}': {e}", p.display()),
+                ))
+            })?;
+            Ok((content, Some(p)))
+        }
+    }
 }
 
 pub fn read_text_input(path: &str) -> Result<(String, Option<&Path>)> {

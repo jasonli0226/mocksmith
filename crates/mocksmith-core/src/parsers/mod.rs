@@ -282,8 +282,10 @@ pub fn load_schema_from_parquet_file(
 ) -> Result<LoadedSchema> {
     #[cfg(feature = "parquet")]
     {
-        let mut reader =
-            crate::io::parquet::ParquetRecordReader::from_file(path, crate::anonymize::DEFAULT_BATCH_SIZE)?;
+        let mut reader = crate::io::parquet::ParquetRecordReader::from_file(
+            path,
+            crate::anonymize::DEFAULT_BATCH_SIZE,
+        )?;
         let label = path.display().to_string();
         let (graph, stats) =
             crate::io::parquet::infer_from_parquet(&mut reader, &label, infer_options)?;

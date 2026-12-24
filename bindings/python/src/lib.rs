@@ -115,9 +115,9 @@ fn inspect_text_core(
         OutputFormat::Csv => parsers::infer::infer_from_csv(content, path_label, options)?,
         OutputFormat::Json => parsers::infer::infer_from_json(content, path_label, options)?,
         OutputFormat::Jsonl => parsers::infer::infer_from_jsonl(content, path_label, options)?,
-        OutputFormat::Sql => {
+        OutputFormat::Sql | OutputFormat::Parquet => {
             return Err(mocksmith_core::MocksmithError::InvalidArgument(
-                "SQL format is not supported for inspect".to_string(),
+                "SQL and Parquet formats are not supported for in-memory text inspect".to_string(),
             ));
         }
     };

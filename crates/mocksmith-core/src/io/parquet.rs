@@ -48,7 +48,8 @@ impl Default for ParquetWriteOptions {
 /// compiled without `--features parquet`.
 pub fn parquet_disabled_error() -> MocksmithError {
     MocksmithError::InvalidArgument(
-        "Parquet support is not enabled in this build (rebuild with --features parquet)".to_string(),
+        "Parquet support is not enabled in this build (rebuild with --features parquet)"
+            .to_string(),
     )
 }
 
@@ -266,10 +267,8 @@ mod enabled {
                 .set_max_row_group_size(options.row_group_size)
                 .build();
             let limited = LimitedWriter::new(writer, max_bytes);
-            let arrow_writer =
-                ArrowWriter::try_new(limited, schema.clone(), Some(props)).map_err(|e| {
-                    map_parquet_write_err(e)
-                })?;
+            let arrow_writer = ArrowWriter::try_new(limited, schema.clone(), Some(props))
+                .map_err(|e| map_parquet_write_err(e))?;
             Ok(Self {
                 schema,
                 writer: arrow_writer,
@@ -367,7 +366,9 @@ mod enabled {
             FieldType::DateTime => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
             FieldType::Enum(vals) => infer_homogeneous_arrow_type(vals),
             FieldType::Const(v) => infer_homogeneous_arrow_type(std::slice::from_ref(v)),
-            FieldType::Array(inner) => DataType::List(Arc::new(field_schema_to_arrow("item", inner))),
+            FieldType::Array(inner) => {
+                DataType::List(Arc::new(field_schema_to_arrow("item", inner)))
+            }
             FieldType::Object(sub) => {
                 if sub.fields.is_empty() {
                     DataType::Utf8
@@ -417,7 +418,9 @@ mod enabled {
         let mut out_fields = Vec::with_capacity(input_schema.fields().len());
         let mut warnings = Vec::new();
         for field in input_schema.fields() {
-            if let Some(derived) = derive_arrow_field(field, alias, field.name(), policy, &mut warnings)? {
+            if let Some(derived) =
+                derive_arrow_field(field, alias, field.name(), policy, &mut warnings)?
+            {
                 out_fields.push(derived);
             }
         }
@@ -568,9 +571,12 @@ mod enabled {
             DataType::Decimal128(_, _) | DataType::Decimal256(_, _) | DataType::Float16 => {
                 DataType::Float64
             }
-            DataType::Utf8View | DataType::Binary | DataType::LargeBinary | DataType::FixedSizeBinary(_) | DataType::Time32(_) | DataType::Time64(_) => {
-                DataType::Utf8
-            }
+            DataType::Utf8View
+            | DataType::Binary
+            | DataType::LargeBinary
+            | DataType::FixedSizeBinary(_)
+            | DataType::Time32(_)
+            | DataType::Time64(_) => DataType::Utf8,
             DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
                 DataType::List(Arc::new(Field::new(
                     f.name(),
@@ -669,10 +675,7 @@ mod enabled {
         }
     }
 
-    fn merge_inferred_arrow_types(
-        a: Option<DataType>,
-        b: Option<DataType>,
-    ) -> Option<DataType> {
+    fn merge_inferred_arrow_types(a: Option<DataType>, b: Option<DataType>) -> Option<DataType> {
         match (a, b) {
             (None, x) | (x, None) => x,
             (Some(x), Some(y)) if x == y => Some(x),
@@ -1065,7 +1068,9 @@ mod enabled {
                     .downcast_ref::<Time32SecondArray>()
                     .unwrap()
                     .value(row);
-                Ok(Value::String(format_time_ns(i64::from(secs) * 1_000_000_000)))
+                Ok(Value::String(format_time_ns(
+                    i64::from(secs) * 1_000_000_000,
+                )))
             }
             DataType::Time32(TimeUnit::Millisecond) => {
                 let ms = arr
@@ -1140,7 +1145,8 @@ mod enabled {
                 let mut map = Map::with_capacity(fields.len());
                 for (idx, f) in fields.iter().enumerate() {
                     let sub_col = format!("{col}.{}", f.name());
-                    let v = arrow_cell_to_json(a.column(idx).as_ref(), row, &sub_col, record_index)?;
+                    let v =
+                        arrow_cell_to_json(a.column(idx).as_ref(), row, &sub_col, record_index)?;
                     map.insert(f.name().clone(), v);
                 }
                 Ok(Value::Object(map))
@@ -1170,10 +1176,12 @@ mod enabled {
     fn days_since_epoch_to_iso(days: i32, col: &str, record_index: usize) -> Result<String> {
         let epoch = jiff::civil::date(1970, 1, 1);
         let span = jiff::Span::new().days(i64::from(days));
-        let date = epoch.checked_add(span).map_err(|_| MocksmithError::DataParse {
-            record_index,
-            message: format!("out-of-range Parquet date in column '{col}'"),
-        })?;
+        let date = epoch
+            .checked_add(span)
+            .map_err(|_| MocksmithError::DataParse {
+                record_index,
+                message: format!("out-of-range Parquet date in column '{col}'"),
+            })?;
         Ok(date.to_string())
     }
 
@@ -1248,16 +1256,24 @@ mod enabled {
                         _ => {
                             return Err(MocksmithError::DataParse {
                                 record_index: 0,
-                                message: format!("expected boolean value for Parquet column '{col}'"),
+                                message: format!(
+                                    "expected boolean value for Parquet column '{col}'"
+                                ),
                             });
                         }
                     }
                 }
                 Ok(Arc::new(b.finish()))
             }
-            DataType::Int8 => build_int_array::<Int8Builder, i8>(values, col, |i| i8::try_from(i).ok()),
-            DataType::Int16 => build_int_array::<Int16Builder, i16>(values, col, |i| i16::try_from(i).ok()),
-            DataType::Int32 => build_int_array::<Int32Builder, i32>(values, col, |i| i32::try_from(i).ok()),
+            DataType::Int8 => {
+                build_int_array::<Int8Builder, i8>(values, col, |i| i8::try_from(i).ok())
+            }
+            DataType::Int16 => {
+                build_int_array::<Int16Builder, i16>(values, col, |i| i16::try_from(i).ok())
+            }
+            DataType::Int32 => {
+                build_int_array::<Int32Builder, i32>(values, col, |i| i32::try_from(i).ok())
+            }
             DataType::Int64 => {
                 let mut b = Int64Builder::with_capacity(len);
                 for &v in values {
@@ -1268,9 +1284,15 @@ mod enabled {
                 }
                 Ok(Arc::new(b.finish()))
             }
-            DataType::UInt8 => build_uint_array::<UInt8Builder, u8>(values, col, |u| u8::try_from(u).ok()),
-            DataType::UInt16 => build_uint_array::<UInt16Builder, u16>(values, col, |u| u16::try_from(u).ok()),
-            DataType::UInt32 => build_uint_array::<UInt32Builder, u32>(values, col, |u| u32::try_from(u).ok()),
+            DataType::UInt8 => {
+                build_uint_array::<UInt8Builder, u8>(values, col, |u| u8::try_from(u).ok())
+            }
+            DataType::UInt16 => {
+                build_uint_array::<UInt16Builder, u16>(values, col, |u| u16::try_from(u).ok())
+            }
+            DataType::UInt32 => {
+                build_uint_array::<UInt32Builder, u32>(values, col, |u| u32::try_from(u).ok())
+            }
             DataType::UInt64 => {
                 let mut b = UInt64Builder::with_capacity(len);
                 for &v in values {
@@ -1495,14 +1517,14 @@ mod enabled {
                     match v {
                         None | Some(Value::Null) => b.append_null(),
                         Some(val) => {
-                            let ns = i64::try_from(parse_ts(val)?.as_nanosecond()).map_err(|_| {
-                                MocksmithError::DataParse {
+                            let ns = i64::try_from(parse_ts(val)?.as_nanosecond()).map_err(
+                                |_| MocksmithError::DataParse {
                                     record_index: 0,
                                     message: format!(
                                         "timestamp out of nanosecond i64 range in column '{col}'"
                                     ),
-                                }
-                            })?;
+                                },
+                            )?;
                             b.append_value(ns);
                         }
                     }
@@ -1534,12 +1556,11 @@ mod enabled {
                     for item in arr {
                         flat_items.push(Some(item));
                     }
-                    let next = i32::try_from(flat_items.len()).map_err(|_| {
-                        MocksmithError::DataParse {
+                    let next =
+                        i32::try_from(flat_items.len()).map_err(|_| MocksmithError::DataParse {
                             record_index: 0,
                             message: format!("list offset overflow in Parquet column '{col}'"),
-                        }
-                    })?;
+                        })?;
                     offsets.push(next);
                 }
                 _ => {
@@ -1556,11 +1577,9 @@ mod enabled {
         let offset_buf = arrow_buffer::OffsetBuffer::new(offsets.into());
         let list_arr =
             ListArray::try_new(item_field.clone(), offset_buf, child_array, nulls.finish())
-                .map_err(|e| {
-                    MocksmithError::DataParse {
-                        record_index: 0,
-                        message: format!("failed to build Arrow List array for column '{col}': {e}"),
-                    }
+                .map_err(|e| MocksmithError::DataParse {
+                    record_index: 0,
+                    message: format!("failed to build Arrow List array for column '{col}': {e}"),
                 })?;
         Ok(Arc::new(list_arr))
     }
@@ -1616,10 +1635,13 @@ mod enabled {
                 record_index: 0,
                 message: format!("expected exact i64 integer for Parquet column '{col}'"),
             }),
-            Value::String(s) => s.trim().parse::<i64>().map_err(|_| MocksmithError::DataParse {
-                record_index: 0,
-                message: format!("expected integer string for Parquet column '{col}'"),
-            }),
+            Value::String(s) => s
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| MocksmithError::DataParse {
+                    record_index: 0,
+                    message: format!("expected integer string for Parquet column '{col}'"),
+                }),
             _ => Err(MocksmithError::DataParse {
                 record_index: 0,
                 message: format!("expected integer value for Parquet column '{col}'"),
@@ -1633,10 +1655,13 @@ mod enabled {
                 record_index: 0,
                 message: format!("expected exact u64 integer for Parquet column '{col}'"),
             }),
-            Value::String(s) => s.trim().parse::<u64>().map_err(|_| MocksmithError::DataParse {
-                record_index: 0,
-                message: format!("expected unsigned integer string for Parquet column '{col}'"),
-            }),
+            Value::String(s) => s
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| MocksmithError::DataParse {
+                    record_index: 0,
+                    message: format!("expected unsigned integer string for Parquet column '{col}'"),
+                }),
             _ => Err(MocksmithError::DataParse {
                 record_index: 0,
                 message: format!("expected unsigned integer value for Parquet column '{col}'"),
@@ -1650,10 +1675,13 @@ mod enabled {
                 record_index: 0,
                 message: format!("expected finite number for Parquet column '{col}'"),
             })?,
-            Value::String(s) => s.trim().parse::<f64>().map_err(|_| MocksmithError::DataParse {
-                record_index: 0,
-                message: format!("expected numeric string for Parquet column '{col}'"),
-            })?,
+            Value::String(s) => s
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| MocksmithError::DataParse {
+                    record_index: 0,
+                    message: format!("expected numeric string for Parquet column '{col}'"),
+                })?,
             _ => {
                 return Err(MocksmithError::DataParse {
                     record_index: 0,
@@ -1950,8 +1978,14 @@ strategy = "keep"
         let (out_schema, warnings) = derive_output_arrow_schema(&schema, "users", &policy).unwrap();
         // secret dropped; id remains Int64; age widened to Utf8 because on_parse_error = "redact"
         assert_eq!(out_schema.fields().len(), 4);
-        assert_eq!(out_schema.field_with_name("id").unwrap().data_type(), &DataType::Int64);
-        assert_eq!(out_schema.field_with_name("age").unwrap().data_type(), &DataType::Utf8);
+        assert_eq!(
+            out_schema.field_with_name("id").unwrap().data_type(),
+            &DataType::Int64
+        );
+        assert_eq!(
+            out_schema.field_with_name("age").unwrap().data_type(),
+            &DataType::Utf8
+        );
         assert!(warnings.iter().any(|w| w.contains("widened")));
 
         let salt = Salt::from_bytes((0u8..32).collect(), false).unwrap().0;
@@ -1965,7 +1999,9 @@ strategy = "keep"
             None,
         )
         .unwrap();
-        let stats = anon.anonymize_stream("users", &mut reader, out_writer).unwrap();
+        let stats = anon
+            .anonymize_stream("users", &mut reader, out_writer)
+            .unwrap();
         assert_eq!(stats.rows_processed, 15);
         let out_bytes = out_sink.into_vec();
         assert!(!String::from_utf8_lossy(&out_bytes).contains("private.corp"));
@@ -1986,7 +2022,11 @@ strategy = "keep"
 
     #[test]
     fn parquet_rejects_non_finite_float_without_leaking_values() {
-        let schema = Arc::new(Schema::new(vec![Field::new("val", DataType::Float64, false)]));
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "val",
+            DataType::Float64,
+            false,
+        )]));
         let arr = Arc::new(Float64Array::from(vec![1.5, f64::NAN]));
         let batch = RecordBatch::try_new(schema.clone(), vec![arr]).unwrap();
         let mut buf = Vec::new();
@@ -1998,7 +2038,13 @@ strategy = "keep"
         let mut reader = ParquetRecordReader::from_bytes(buf, 8).unwrap();
         assert!(reader.next_record().unwrap().is_some());
         let err = reader.next_record().unwrap_err();
-        assert!(matches!(err, MocksmithError::DataParse { record_index: 1, .. }));
+        assert!(matches!(
+            err,
+            MocksmithError::DataParse {
+                record_index: 1,
+                ..
+            }
+        ));
         assert!(err.to_string().contains("non-finite"));
     }
 }

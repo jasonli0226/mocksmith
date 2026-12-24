@@ -10,7 +10,10 @@ use mocksmith_core::{
 };
 
 use crate::ExitStatus;
-use crate::commands::{read_text_input, resolve_input_aliases};
+use crate::commands::{
+    InputSource, input_source_into_text, is_parquet_source, open_input_source,
+    resolve_input_aliases,
+};
 use crate::report::{CommandReport, ReportFormat, ReportMetrics};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -20,6 +23,7 @@ pub enum InspectFormat {
     Csv,
     Json,
     Jsonl,
+    Parquet,
 }
 
 impl From<InspectFormat> for SchemaInputFormat {
@@ -29,6 +33,7 @@ impl From<InspectFormat> for SchemaInputFormat {
             InspectFormat::Csv => Self::Csv,
             InspectFormat::Json => Self::Json,
             InspectFormat::Jsonl => Self::Jsonl,
+            InspectFormat::Parquet => Self::Parquet,
         }
     }
 }
@@ -107,20 +112,36 @@ pub fn run(args: InspectArgs) -> std::result::Result<ExitStatus, MocksmithError>
     let mut total_rows = 0u64;
 
     for input_path in &args.inputs {
-        let (content, path_opt) = read_text_input(input_path)?;
-        let requested_fmt: SchemaInputFormat = args.format.into();
-        let resolved = requested_fmt.resolve(path_opt, &content);
-        let fmt_for_inspect = match resolved {
-            SchemaInputFormat::JsonSchema => SchemaInputFormat::Json,
-            other => other,
+        let source = open_input_source(input_path)?;
+        let stats = if is_parquet_source(&source, args.format == InspectFormat::Parquet)? {
+            let loaded = match source {
+                InputSource::File(p) => parsers::load_schema_from_parquet_file(&p, &infer_opts)?,
+                InputSource::Stdin(bytes) => {
+                    parsers::load_schema_from_parquet_bytes(bytes, "stdin", &infer_opts)?
+                }
+            };
+            loaded.stats.ok_or_else(|| {
+                MocksmithError::InvalidArgument(
+                    "inspect requires a data file (csv, json, jsonl, or parquet)".to_string(),
+                )
+            })?
+        } else {
+            let (content, path_buf) = input_source_into_text(source)?;
+            let path_opt = path_buf.as_deref();
+            let requested_fmt: SchemaInputFormat = args.format.into();
+            let resolved = requested_fmt.resolve(path_opt, &content);
+            let fmt_for_inspect = match resolved {
+                SchemaInputFormat::JsonSchema => SchemaInputFormat::Json,
+                other => other,
+            };
+            let (_, stats_opt) =
+                parsers::load_schema(&content, fmt_for_inspect, path_opt, &infer_opts)?;
+            stats_opt.ok_or_else(|| {
+                MocksmithError::InvalidArgument(
+                    "inspect requires a data file (csv, json, jsonl, or parquet)".to_string(),
+                )
+            })?
         };
-        let (_, stats_opt) =
-            parsers::load_schema(&content, fmt_for_inspect, path_opt, &infer_opts)?;
-        let stats = stats_opt.ok_or_else(|| {
-            MocksmithError::InvalidArgument(
-                "inspect requires a data file (csv, json, or jsonl)".to_string(),
-            )
-        })?;
         total_rows += stats.rows_scanned;
         files.push(stats);
     }

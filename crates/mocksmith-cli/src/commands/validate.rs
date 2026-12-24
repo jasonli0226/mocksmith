@@ -10,7 +10,9 @@ use mocksmith_core::{
 };
 
 use crate::ExitStatus;
-use crate::commands::read_text_input;
+use crate::commands::{
+    input_source_into_text, is_parquet_source, open_input_source, read_text_input,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum ValidateSchemaType {
@@ -38,6 +40,7 @@ pub enum DataFormat {
     Json,
     Jsonl,
     Csv,
+    Parquet,
 }
 
 #[derive(Debug, Args)]
@@ -54,7 +57,7 @@ pub struct ValidateArgs {
     #[arg(long)]
     pub component: Option<String>,
 
-    /// Path to dataset file (JSON, JSONL, or CSV), or '-' for stdin.
+    /// Path to dataset file (JSON, JSONL, CSV, or Parquet), or '-' for stdin.
     pub input: String,
 
     /// Explicit input data format.
@@ -116,18 +119,55 @@ pub fn run(args: ValidateArgs) -> std::result::Result<ExitStatus, MocksmithError
     };
     let root_model = schema.root()?;
 
-    let (data_text, data_path) = read_text_input(&args.input)?;
-    let format = resolve_data_format(args.format, data_path, &data_text);
-    let records = parse_records_for_validation(&data_text, format, root_model)?;
-
+    let data_source = open_input_source(&args.input)?;
     let mut all_violations = Vec::new();
     let mut total_violations = 0usize;
-    for (idx, rec) in records.iter().enumerate() {
-        let viols = validate_record(rec, &schema, idx);
-        total_violations += viols.len();
-        for v in viols {
-            if all_violations.len() < args.max_errors {
-                all_violations.push(v);
+    let records_checked: usize;
+
+    if is_parquet_source(&data_source, args.format == DataFormat::Parquet)? {
+        #[cfg(feature = "parquet")]
+        {
+            use crate::commands::InputSource;
+            use mocksmith_core::{ParquetRecordReader, RecordReader};
+            let mut reader = match data_source {
+                InputSource::File(p) => ParquetRecordReader::from_file(
+                    &p,
+                    mocksmith_core::anonymize::DEFAULT_BATCH_SIZE,
+                )?,
+                InputSource::Stdin(bytes) => ParquetRecordReader::from_bytes(
+                    bytes,
+                    mocksmith_core::anonymize::DEFAULT_BATCH_SIZE,
+                )?,
+            };
+            let mut idx = 0usize;
+            while let Some(rec) = reader.next_record()? {
+                let viols = validate_record(&rec, &schema, idx);
+                total_violations += viols.len();
+                for v in viols {
+                    if all_violations.len() < args.max_errors {
+                        all_violations.push(v);
+                    }
+                }
+                idx += 1;
+            }
+            records_checked = idx;
+        }
+        #[cfg(not(feature = "parquet"))]
+        {
+            return Err(mocksmith_core::parquet_disabled_error());
+        }
+    } else {
+        let (data_text, data_path_buf) = input_source_into_text(data_source)?;
+        let format = resolve_data_format(args.format, data_path_buf.as_deref(), &data_text);
+        let records = parse_records_for_validation(&data_text, format, root_model)?;
+        records_checked = records.len();
+        for (idx, rec) in records.iter().enumerate() {
+            let viols = validate_record(rec, &schema, idx);
+            total_violations += viols.len();
+            for v in viols {
+                if all_violations.len() < args.max_errors {
+                    all_violations.push(v);
+                }
             }
         }
     }
@@ -138,7 +178,7 @@ pub fn run(args: ValidateArgs) -> std::result::Result<ExitStatus, MocksmithError
         let payload = ValidateOutput {
             report_version: "1",
             valid,
-            records_checked: records.len(),
+            records_checked,
             violation_count: total_violations,
             truncated: total_violations > all_violations.len(),
             violations: all_violations,
@@ -149,14 +189,13 @@ pub fn run(args: ValidateArgs) -> std::result::Result<ExitStatus, MocksmithError
         writeln!(
             stdout,
             "OK: {} record(s) validated with 0 violations.",
-            records.len()
+            records_checked
         )?;
     } else {
         writeln!(
             stdout,
             "FAILED: {} violation(s) across {} record(s):",
-            total_violations,
-            records.len()
+            total_violations, records_checked
         )?;
         for v in &all_violations {
             writeln!(
@@ -180,5 +219,6 @@ fn resolve_data_format(fmt: DataFormat, path: Option<&Path>, content: &str) -> O
         DataFormat::Json => OutputFormat::Json,
         DataFormat::Jsonl => OutputFormat::Jsonl,
         DataFormat::Csv => OutputFormat::Csv,
+        DataFormat::Parquet => OutputFormat::Parquet,
     }
 }
