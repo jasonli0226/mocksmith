@@ -8,8 +8,8 @@ bindings/*/target/
 .venv/
 bindings/python/.venv/
 bindings/python/target/
-bindings/python/python/mocksmith/*.so
-bindings/python/python/mocksmith/*.pyd
+bindings/python/python/*/*.so
+bindings/python/python/*/*.pyd
 bindings/python/dist/
 **/__pycache__/
 *.pyc

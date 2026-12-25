@@ -3,7 +3,7 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "mocksmith"
+name = "mocksmith-rs"
 version = "0.5.1"
 description = "Schema-driven synthetic data generator, privacy-hygienic dataset inspector, validator, and referentially-consistent anonymizer."
 readme = "README.md"
@@ -31,6 +31,6 @@ Repository = "https://github.com/jasonli0226/mocksmith"
 
 [tool.maturin]
 python-source = "python"
-module-name = "mocksmith._mocksmith"
+module-name = "mocksmith_rs._mocksmith"
 manifest-path = "Cargo.toml"
 features = ["extension-module"]

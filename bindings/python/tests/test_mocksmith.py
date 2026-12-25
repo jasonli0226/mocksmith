@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import mocksmith
+import mocksmith_rs as mocksmith
 
 SAMPLE_SCHEMA = json.dumps(
     {
