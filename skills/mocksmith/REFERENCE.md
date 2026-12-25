@@ -108,7 +108,7 @@ mocksmith anonymize <INPUT...> \
 
 Both bindings wrap `mocksmith-core` directly with strict JSON conversion (rejecting `NaN`/`Infinity`) and zero raw-value leakage.
 
-| Capability | Python (`import mocksmith`) | Node.js (`import ... from 'mocksmith'`) |
+| Capability | Python (`import mocksmith_rs`) | Node.js (`import ... from '@jasonli0226/mocksmith'`) |
 |---|---|---|
 | Single-model generation | `generate(schema, *, schema_type="auto", component=None, rows=None, max_rows=1_000_000, seed=42, profile="realistic", distribution="auto", validate=False)` | `generate(schema, { schemaType, component, rows, maxRows, seed, profile, distribution, validate })` |
 | Multi-table SQL DDL | `generate_relational(ddl, *, dialect="generic", default_rows=None, table_rows=None, seed=42, profile="realistic", target_table=None, validate=False)` | `generateRelational(ddl, { dialect, defaultRows, tableRows, seed, profile, targetTable, validate })` |

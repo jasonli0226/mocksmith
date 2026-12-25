@@ -6,10 +6,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/mocksmith-core"
 authors.workspace = true
 readme = "../../README.md"
 keywords = ["mock-data", "synthetic-data", "anonymizer", "json-schema", "pii"]
 categories = ["development-tools::testing", "encoding", "parser-implementations"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["parallel"]

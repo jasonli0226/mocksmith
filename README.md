@@ -15,33 +15,26 @@
 
 ## Installation
 
-### CLI (from source, Rust 1.85+)
+### Prebuilt Binaries (GitHub Releases / `cargo-binstall`)
+Download the archive for your OS/arch from [GitHub Releases](https://github.com/jasonli0226/mocksmith/releases), or install via [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall):
 ```bash
-git clone https://github.com/jasonli0226/mocksmith.git
-cd mocksmith
-cargo install --path crates/mocksmith-cli
+cargo binstall mocksmith-cli mocksmith-mcp
+```
+
+### CLI & MCP Server (crates.io, Rust 1.85+)
+```bash
+cargo install mocksmith-cli mocksmith-mcp
 mocksmith --help
 ```
 
-### Python (`bindings/python`, Python 3.9+, `maturin`)
+### Python (`mocksmith-rs`, Python 3.9+)
 ```bash
-cd bindings/python
-python3 -m venv .venv && source .venv/bin/activate
-pip install maturin
-maturin develop --release
+pip install mocksmith-rs
 ```
 
-### Node.js (`bindings/node`, Node.js 18+)
+### Node.js (`@jasonli0226/mocksmith`, Node.js 18+)
 ```bash
-cd bindings/node
-npm ci
-npm run build
-```
-
-### Stdio MCP Server (`crates/mocksmith-mcp`)
-```bash
-cargo install --path crates/mocksmith-mcp
-mocksmith-mcp --allow-dir ./schemas --allow-write-dir ./fixtures
+npm install @jasonli0226/mocksmith
 ```
 
 ### WebAssembly (`bindings/wasm`)
@@ -186,9 +179,9 @@ for row in generator.take_records(100)? {
 
 ## Python & Node.js Native Bindings
 
-### Python (`bindings/python` — PyO3 + `maturin`, `abi3-py39`)
+### Python (`mocksmith-rs` — PyO3 + `maturin`, `abi3-py39`)
 ```python
-import mocksmith
+import mocksmith_rs as mocksmith
 
 rows = mocksmith.generate(schema_json, rows=20, seed=42, validate=True)
 sql = mocksmith.generate_sql(ddl_sql, dialect="sqlite", table_rows={"users": 5, "orders": 20})["sql"]
@@ -198,9 +191,9 @@ safe_users = anon.anonymize_records("users", users_rows)["records"]
 safe_orders = anon.anonymize_records("orders", orders_rows)["records"]
 ```
 
-### Node.js (`bindings/node` — `NAPI-RS` + auto-generated `index.d.ts`)
+### Node.js (`@jasonli0226/mocksmith` — `NAPI-RS` + auto-generated `index.d.ts`)
 ```js
-import { generate, generateSql, Anonymizer } from 'mocksmith'
+import { generate, generateSql, Anonymizer } from '@jasonli0226/mocksmith'
 
 const rows = generate(schemaJson, { rows: 20, seed: 42, validate: true })
 const { sql } = generateSql(ddlSql, { dialect: 'postgres', tableRows: { users: 5, orders: 20 } })
@@ -219,6 +212,7 @@ const safeOrders = anon.anonymizeRecords('orders', ordersRows).records
 * [AI Agent Integration Guide](docs/ai-agent-integration.md) — Token-efficient workflows, honest privacy guardrails, and agent ergonomics.
 * [Official Agent Skill](skills/mocksmith/SKILL.md) — Concise `agentskills.io`-formatted skill (`SKILL.md`, `REFERENCE.md`, `EXAMPLES.md`) for coding and data agents.
 * [Changelog](CHANGELOG.md) — Release history and behavior-change notes.
+* [Releasing & Publishing](docs/releasing.md) — Registry setup (crates.io, PyPI, npm, GitHub Releases) and release checklist.
 * [Roadmap](docs/roadmap.md) — Delivery milestones and non-goals.
 * [Contributing](CONTRIBUTING.md) & [Security Policy](SECURITY.md).
 

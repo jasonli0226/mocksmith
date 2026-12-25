@@ -1,11 +1,17 @@
-# mocksmith (Python)
+# mocksmith-rs (Python)
 
 Native Rust-powered Python bindings (`PyO3` + `abi3`) for [`mocksmith`](https://github.com/jasonli0226/mocksmith): deterministic schema-driven synthetic data generation, privacy-hygienic dataset inspection, schema validation, and referentially-consistent dataset anonymization.
+
+## Installation
+
+```bash
+pip install mocksmith-rs
+```
 
 ## Quick Start
 
 ```python
-import mocksmith
+import mocksmith_rs as mocksmith
 
 schema = """
 {

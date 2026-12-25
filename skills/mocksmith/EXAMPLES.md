@@ -95,7 +95,7 @@ mocksmith anonymize prod_users.csv prod_orders.jsonl \
 ## 5. Python (`pytest`) Fixture Generation & SQLite Seeding
 ```python
 import sqlite3
-import mocksmith
+import mocksmith_rs as mocksmith
 
 def make_seeded_db(ddl: str) -> sqlite3.Connection:
     res = mocksmith.generate_sql(
@@ -116,7 +116,7 @@ def make_seeded_db(ddl: str) -> sqlite3.Connection:
 ## 6. Node.js (`node:test`) Cross-Dataset Anonymization
 ```js
 import crypto from 'node:crypto'
-import { Anonymizer } from 'mocksmith'
+import { Anonymizer } from '@jasonli0226/mocksmith'
 
 const salt = crypto.randomBytes(32)
 const anon = new Anonymizer(policyToml, { salt, verifyUnique: true })
