@@ -1,11 +1,17 @@
-# mocksmith (Node.js)
+# @jasonli0226/mocksmith (Node.js)
 
 Native Rust-powered Node.js bindings (`NAPI-RS`) for [`mocksmith`](https://github.com/jasonli0226/mocksmith): deterministic schema-driven synthetic data generation, privacy-hygienic dataset inspection, schema validation, and referentially-consistent dataset anonymization.
+
+## Installation
+
+```bash
+npm install @jasonli0226/mocksmith
+```
 
 ## Quick Start
 
 ```js
-import { generate, inspect, validate, generateSql, Anonymizer } from 'mocksmith'
+import { generate, inspect, validate, generateSql, Anonymizer } from '@jasonli0226/mocksmith'
 
 const schema = JSON.stringify({
   type: 'object',

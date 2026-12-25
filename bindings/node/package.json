@@ -1,6 +1,9 @@
 {
-  "name": "mocksmith",
+  "name": "@jasonli0226/mocksmith",
   "version": "0.5.1",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Schema-driven synthetic data generator, privacy-hygienic dataset inspector, validator, and referentially-consistent anonymizer.",
   "main": "index.js",
   "types": "index.d.ts",
