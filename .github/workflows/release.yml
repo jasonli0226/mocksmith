@@ -143,11 +143,11 @@ jobs:
           name: node-addon-${{ matrix.target }}
           path: bindings/node/*.node
 
-  # Consolidate all macOS arm64 + x86_64 builds onto a single runner to avoid
-  # hosted macOS arm64 concurrency queue starvation.
+  # Consolidate all macOS arm64 + x86_64 builds onto macos-15-intel to avoid
+  # GitHub hosted macOS arm64 runner capacity starvation.
   build-macos:
     name: Build macOS (arm64 & x86_64 — CLI, MCP, Python, Node)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -241,7 +241,7 @@ jobs:
 
   publish-crates:
     name: Publish to crates.io
-    needs: [build-binaries, build-macos]
+    needs: [build-binaries]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: crates-io
