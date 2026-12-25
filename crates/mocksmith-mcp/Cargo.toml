@@ -6,10 +6,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/mocksmith-mcp"
 authors.workspace = true
 readme = "../../README.md"
 keywords = ["mock-data", "synthetic-data", "mcp", "ai-agents", "pii"]
 categories = ["command-line-utilities", "development-tools::testing"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/mocksmith-v{ version }-{ target }.{ archive-format }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [[bin]]
 name = "mocksmith-mcp"
@@ -22,7 +31,7 @@ parquet = ["mocksmith-core/parquet"]
 [dependencies]
 clap.workspace = true
 indexmap.workspace = true
-mocksmith-core = { path = "../mocksmith-core" }
+mocksmith-core = { path = "../mocksmith-core", version = "0.5.1" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
