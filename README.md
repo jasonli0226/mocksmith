@@ -3,7 +3,7 @@
 **Schema-driven synthetic data generator & referentially-consistent dataset anonymizer in Rust — built for applications, CLIs, and AI agents.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Version: v0.5.1](https://img.shields.io/badge/version-v0.5.1-brightgreen.svg)](CHANGELOG.md)
+[![Version: v0.5.2](https://img.shields.io/badge/version-v0.5.2-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml/badge.svg)](https://github.com/jasonli0226/mocksmith/actions/workflows/ci.yml)
 
 `mocksmith` is a pure-Rust library, standalone CLI, stdio MCP server, and native Python/Node.js/WASM toolkit that solves two related problems with one unified schema engine:

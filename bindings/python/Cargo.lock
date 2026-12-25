@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "mocksmith-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "aes",
  "csv",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "mocksmith-py"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "indexmap",
  "mocksmith-core",

@@ -31,7 +31,7 @@ parquet = ["mocksmith-core/parquet"]
 [dependencies]
 clap.workspace = true
 indexmap.workspace = true
-mocksmith-core = { path = "../mocksmith-core", version = "0.5.1" }
+mocksmith-core = { path = "../mocksmith-core", version = "0.5.2" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

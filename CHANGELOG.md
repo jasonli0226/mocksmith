@@ -2,6 +2,13 @@
 
 All notable changes to `mocksmith` are documented in this file.
 
+## [0.5.2] - 2026-12-25
+
+### Changed
+- **Multi-Channel Publishing & Package Distribution:**
+  - Added `.github/workflows/release.yml` for automated 5-platform binary releases (`mocksmith` + `mocksmith-mcp` + `SHA256SUMS.txt` + `cargo-binstall` metadata) and registry publishing to **crates.io** (`mocksmith-core`, `mocksmith-cli`, `mocksmith-mcp`), **PyPI** (`mocksmith-rs` / `import mocksmith_rs`), and **npm** (`@jasonli0226/mocksmith`).
+  - Added versioned internal `mocksmith-core` dependency constraints and `docs.rs` metadata across workspace crates.
+
 ## [0.5.1] - 2026-12-25
 
 ### Fixed & Hardened

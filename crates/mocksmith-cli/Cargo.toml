@@ -32,7 +32,7 @@ parquet = ["mocksmith-core/parquet", "dep:bytes"]
 bytes = { workspace = true, optional = true }
 clap.workspace = true
 csv.workspace = true
-mocksmith-core = { path = "../mocksmith-core", version = "0.5.1" }
+mocksmith-core = { path = "../mocksmith-core", version = "0.5.2" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
