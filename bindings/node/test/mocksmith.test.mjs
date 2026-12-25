@@ -74,8 +74,8 @@ CREATE TABLE orders (
 
 const STRONG_SALT = Uint8Array.from({ length: 32 }, (_, i) => i)
 
-test('version matches 0.5.1', () => {
-  assert.equal(version(), '0.5.1')
+test('version matches 0.5.2', () => {
+  assert.equal(version(), '0.5.2')
 })
 
 test('generate determinism, profiles, OpenAPI, and BigInt seeds', () => {

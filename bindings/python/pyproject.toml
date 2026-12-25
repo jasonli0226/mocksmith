@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "mocksmith-rs"
-version = "0.5.1"
+version = "0.5.2"
 description = "Schema-driven synthetic data generator, privacy-hygienic dataset inspector, validator, and referentially-consistent anonymizer."
 readme = "README.md"
 requires-python = ">=3.9"
